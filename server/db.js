@@ -26,6 +26,10 @@ export const CHAINS = ['Ethereum', 'Arbitrum', 'Base', 'Optimism', 'Polygon', 'S
 export const STRATEGIES = ['Vault', 'Staking', 'V3 Pool', 'V2 Pool', 'Funding Rate', 'LLP', 'Looping',
   'Lending / Supply', 'Lending / Borrow', 'Exposure'];
 
+// Earlier versions synced positions from wallets, exchanges and portfolio trackers. What that left in the schema
+// (the suggestions, dex_accounts, price_history and debank_snapshots tables; key_ref, track_from and debank_key)
+// is no longer read or written, but is kept so existing databases and older backups load unchanged.
+
 // Canonical definitions of tables that migrations rebuild (CHECK / UNIQUE changes need a rebuild in SQLite).
 const SCHEMA = {
   wallets: `CREATE TABLE wallets (
@@ -34,9 +38,9 @@ const SCHEMA = {
       name TEXT NOT NULL,
       address TEXT,
       kind TEXT NOT NULL DEFAULT 'manual',       -- evm | solana | manual
-      source TEXT,                               -- metamask | phantom | trustwallet | address | manual
-      track_from TEXT,                           -- "start tracking from" date; NULL = all history
-      key_ref TEXT,                              -- names this wallet's exchange keys in .env (see server/settings.js)
+      source TEXT,                               -- address | manual (metamask / phantom / trustwallet on older wallets)
+      track_from TEXT,                           -- unused (old sync)
+      key_ref TEXT,                              -- unused (old sync: named this wallet's exchange keys in .env)
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE (portfolio_id, name)
     )`,
@@ -59,7 +63,7 @@ export function openDb(file) {
     CREATE TABLE IF NOT EXISTS portfolios (
       id INTEGER PRIMARY KEY,
       name TEXT NOT NULL UNIQUE,
-      key_ref TEXT,                              -- names this portfolio's API keys in .env (see server/settings.js)
+      key_ref TEXT,                              -- unused (old sync: named this portfolio's API keys in .env)
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     ${SCHEMA.wallets.replace('CREATE TABLE', 'CREATE TABLE IF NOT EXISTS')};
@@ -73,7 +77,7 @@ export function openDb(file) {
       expected_return REAL,                      -- user-entered target, simple annual return as a decimal (0.08 = 8%)
       comments TEXT,
       closed INTEGER NOT NULL DEFAULT 0,
-      debank_key TEXT,                           -- link to a DeBank/Zerion portfolio item for auto-valuation (Zerion keys start with 'zerion|')
+      debank_key TEXT,                           -- unused (old sync: linked the position to a synced item)
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     ${SCHEMA.events.replace('CREATE TABLE', 'CREATE TABLE IF NOT EXISTS')};
@@ -110,7 +114,7 @@ export function openDb(file) {
     );
     CREATE TABLE IF NOT EXISTS dex_accounts (
       wallet_id INTEGER NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
-      dex TEXT NOT NULL,                         -- a key of DEXES in server/settings.js
+      dex TEXT NOT NULL,                         -- unused (old sync)
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       PRIMARY KEY (wallet_id, dex)
     );

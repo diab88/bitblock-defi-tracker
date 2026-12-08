@@ -12,12 +12,6 @@ services:
       PUBLIC_PORT: ${HOST_PORT:-8090}         # only used to print the right address at startup
     volumes:
       - defi-data:/data
-      # Lets Settings in the app save API keys to this .env file. Create it first: cp .env.example .env
-      - type: bind
-        source: ./.env
-        target: /app/.env
-        bind:
-          create_host_path: false
     restart: unless-stopped
 
 volumes:
