@@ -274,3 +274,38 @@ dialog::backdrop { background: rgba(5, 7, 12, 0.6); }
   #toast { left: 50%; }
   .metric-grid { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* ---------- accounts ---------- */
+.sidebar .account { display: flex; align-items: center; gap: 10px; margin-top: 4px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+.sidebar .account .avatar { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 50%; background: rgba(227, 116, 44, 0.18); color: #ee8f3e; font-weight: 700; text-transform: uppercase; }
+.sidebar .account-who { flex: 1; min-width: 0; line-height: 1.25; }
+.sidebar .account-name { color: #fff; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar .account-role { font-size: 12px; color: #7f8491; }
+.sidebar .account .icon-btn { width: 32px; height: 32px; background: transparent; color: #b4b8c4; border-color: rgba(255, 255, 255, 0.1); }
+.sidebar .account .icon-btn:hover { background: rgba(255, 255, 255, 0.05); color: #fff; }
+
+/* Signed out: no sidebar, a centered sign-in card. */
+body.signed-out .sidebar { display: none; }
+body.signed-out .container { margin: 0; max-width: none; min-height: 100vh; display: grid; place-items: center; padding: 32px 16px; }
+.auth { width: min(420px, 100%); }
+.auth-brand { display: flex; align-items: center; justify-content: center; gap: 12px; margin-bottom: 18px; }
+.auth-brand img { border-radius: 10px; }
+.auth-brand .brand-name { color: var(--ink); }
+.auth .card { padding: 26px; }
+.auth .segmented { margin-bottom: 6px; }
+.auth h1 { font-size: 22px; margin: 14px 0 4px; }
+.auth .intro { color: var(--muted); margin: 0 0 18px; }
+.auth .form { grid-template-columns: 1fr; }
+.auth .form .btn { margin-top: 4px; }
+.auth .error { color: var(--bad-text); background: rgba(229, 72, 77, 0.1); border-radius: 8px; padding: 8px 10px; margin: 0 0 14px; font-size: 13px; }
+.auth .foot { color: var(--muted); font-size: 12px; text-align: center; margin: 16px 0 0; }
+
+/* ---------- admin ---------- */
+.tag.bad { color: var(--bad-text); }
+.tag.warn { color: var(--warning); }
+.admin-table td { white-space: nowrap; }
+.admin-table td.wrap { white-space: normal; min-width: 200px; }
+.row-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.secret { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 10px; background: var(--surface-2); }
+.secret code { flex: 1; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 18px; letter-spacing: 0.04em; user-select: all; }
+.btn.primary.danger-fill { background: var(--critical); box-shadow: none; }

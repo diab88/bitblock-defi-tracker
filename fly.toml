@@ -1,0 +1,36 @@
+# Fly.io: one always-on machine with the SQLite data on a persistent volume at /data.
+# Setup and costs: docs/HOSTING.md
+app = "bitblock-defi-tracker"   # must be unique on Fly.io: change it
+primary_region = "fra"          # Frankfurt; other EU regions: ams, cdg, lhr, arn
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  DATA_DIR = "/data"
+  PRICE_REFRESH_HOURS = "12"
+  # ADMIN_USERNAME and ADMIN_PASSWORD are secrets: fly secrets set ADMIN_USERNAME=... ADMIN_PASSWORD=...
+
+[mounts]
+  source = "data"
+  destination = "/data"
+  initial_size = "1gb"
+  snapshot_retention = 30       # daily volume snapshots, kept 30 days
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"    # always on: no cold start, and the background price refresh keeps running
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "30s"
+    method = "GET"
+    path = "/healthz"
+    timeout = "5s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"              # plenty for ~60 accounts; raise to 512mb if the dashboard ever feels slow

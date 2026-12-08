@@ -1,31 +1,87 @@
 import express from 'express';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDb, CHAINS, STRATEGIES } from './db.js';
+import { CHAINS, STRATEGIES } from './db.js';
 import { computePosition, summarizeByCurrency, portfolioSeries, positionSeries } from './calc.js';
 import { fetchCoingeckoPrices } from './prices.js';
+import { HttpError, wrap, text } from './http.js';
+import { openAccounts, normalizeUsername } from './accounts.js';
+import { createTenants, db, runAs } from './tenants.js';
+import { authRoutes, sameOriginOnly } from './auth.js';
+import { adminRoutes } from './admin.js';
 
-// Every position, value, withdrawal, reward and fee is entered by hand: nothing is read from wallets,
-// exchanges or portfolio trackers. The one outside call is the CoinGecko price refresh (USD conversion).
+// A multi-customer tracker: each customer signs in with a username and password and gets their own tracker,
+// stored in its own database file (see tenants.js). Every position, value, withdrawal, reward and fee is
+// entered by hand; the one outside call is the CoinGecko price refresh (USD conversion).
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const PORT = Number(process.env.PORT || 8080);
 // AUTO_SYNC_HOURS is the older name for this setting, from when the background job also synced wallets.
 const PRICE_REFRESH_HOURS = Number(process.env.PRICE_REFRESH_HOURS ?? process.env.AUTO_SYNC_HOURS ?? 12);
-const db = openDb(process.env.DB_PATH || path.join(root, 'data', 'tracker.db'));
+const DATA_DIR = process.env.DATA_DIR || path.join(root, 'data');
+// The single-user database from before accounts existed; it becomes the owner's tracker (see setup below).
+const LEGACY_DB = process.env.DB_PATH || path.join(DATA_DIR, 'tracker.db');
+const accounts = openAccounts(path.join(DATA_DIR, 'accounts.db'));
+const tenants = createTenants(path.join(DATA_DIR, 'tenants'));
+
+// ---------- owner account ----------
+// The first admin (the owner) comes from ADMIN_USERNAME / ADMIN_PASSWORD on first start. If a tracker from the
+// single-user version exists, it is copied into the owner's account so nothing is lost; the original file is
+// left as it was. Once the account exists these settings are ignored, so the password can be changed in the app.
+const ownerName = normalizeUsername(process.env.ADMIN_USERNAME);
+if (ownerName && !accounts.userByName(ownerName)) {
+  if (!process.env.ADMIN_PASSWORD) console.warn(`ADMIN_USERNAME is set but ADMIN_PASSWORD isn't: the account "${ownerName}" was not created.`);
+  else {
+    try {
+      const owner = await accounts.createUser({ username: ownerName, password: process.env.ADMIN_PASSWORD, role: 'admin', createdBy: 'setup' });
+      accounts.log('created', { user: owner, by: 'setup' });
+      if (fs.existsSync(LEGACY_DB) && !tenants.exists(owner.id)) {
+        tenants.adopt(owner.id, LEGACY_DB);
+        console.log(`Your existing tracker (${LEGACY_DB}) was copied into the account "${ownerName}". The original file is unchanged.`);
+      }
+      console.log(`Admin account "${ownerName}" created.`);
+    } catch (e) { console.error(`Could not create the admin account "${ownerName}": ${e.message}`); process.exit(1); }
+  }
+}
+if (!accounts.db.prepare("SELECT 1 FROM users WHERE role = 'admin'").get()) {
+  console.warn('No admin account yet. Set ADMIN_USERNAME and ADMIN_PASSWORD (10+ characters) and restart to create it.');
+}
+accounts.prune();
+setInterval(() => accounts.prune(), 86_400_000).unref();
+
 const app = express();
+app.disable('x-powered-by');
+// Behind a hosting platform's proxy, the visitor's IP address and https come from X-Forwarded-* headers.
+// Only proxies on private networks are trusted by default; override with TRUST_PROXY (e.g. "1" for one hop).
+app.set('trust proxy', process.env.TRUST_PROXY ?? 'loopback, linklocal, uniquelocal');
+
+// Browser security headers: no framing (clickjacking), no scripts from anywhere but this site.
+app.use((req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'same-origin',
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+  });
+  if (req.secure) res.set('Strict-Transport-Security', 'max-age=15552000');
+  next();
+});
 app.use(express.json({ limit: '5mb' }));
 
 app.get('/healthz', (_req, res) => res.json({ ok: true }));
 
-// Optional single-user protection for when the container is exposed beyond localhost.
-if (process.env.APP_PASSWORD) {
-  app.use((req, res, next) => {
-    const [, b64] = (req.headers.authorization || '').split(' ');
-    const [, pass] = Buffer.from(b64 || '', 'base64').toString().split(':');
-    if (pass === process.env.APP_PASSWORD) return next();
-    res.set('WWW-Authenticate', 'Basic realm="BitBlock DeFi Tracker"').status(401).send('Authentication required');
-  });
-}
+// The page's own files must be re-checked on every load: a cached app.js from before an update would talk to
+// the new server with old expectations. ("no-cache" = revalidate via ETag, so unchanged files cost a 304.)
+// They hold no data, so they're served before sign-in; all data comes from /api, which needs it.
+app.use(express.static(path.join(root, 'public'), { setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') }));
+app.use('/vendor/chart.js', express.static(path.join(root, 'node_modules/chart.js/dist')));
+
+app.use('/api', sameOriginOnly);
+authRoutes(app, { accounts, tenants });   // /api/auth/*, then: every other /api route needs a signed-in user
+adminRoutes(app, { accounts, tenants });  // /api/admin/* (admins only)
+
+// Everything below runs against the signed-in customer's own database.
+app.use('/api', (req, _res, next) => runAs(tenants.get(req.user.id), next));
 
 // Active portfolio: every API call is scoped to one (X-Portfolio header or ?portfolio=). Unknown or missing →
 // the first portfolio, so older clients and bookmarks keep working.
@@ -36,19 +92,10 @@ app.use('/api', (req, _res, next) => {
   next();
 });
 
-// The page's own files must be re-checked on every load: a cached app.js from before an update would talk to
-// the new server with old expectations. ("no-cache" = revalidate via ETag, so unchanged files cost a 304.)
-app.use(express.static(path.join(root, 'public'), { setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') }));
-app.use('/vendor/chart.js', express.static(path.join(root, 'node_modules/chart.js/dist')));
-
 // ---------- helpers ----------
 const today = () => new Date().toISOString().slice(0, 10);
 const isDate = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d));
 const num = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
-const text = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
-
-class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
-const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 function priceMap() {
   return Object.fromEntries(db.prepare('SELECT * FROM prices').all().map((p) => [p.symbol, p]));
@@ -433,32 +480,42 @@ app.delete('/api/prices/:symbol', (req, res) => {
   res.json({ ok: true });
 });
 
-async function refreshPrices() {
-  const rows = db.prepare('SELECT * FROM prices').all();
-  const ids = [...new Set(rows.map((r) => r.coingecko_id).filter(Boolean))];
+// Each customer has their own currency list (and can type prices by hand); market prices are fetched once
+// for all of them and written into each customer's list.
+async function refreshPrices(userIds) {
+  const lists = userIds.map((id) => ({ t: tenants.get(id) })).map((x) => ({ ...x, rows: x.t.prepare('SELECT * FROM prices').all() }));
+  const ids = [...new Set(lists.flatMap((x) => x.rows.map((r) => r.coingecko_id).filter(Boolean)))];
   const { data, eurUsd } = await fetchCoingeckoPrices(ids);
   const d = today();
-  const upd = db.prepare('UPDATE prices SET usd_price = ?, price_date = ? WHERE symbol = ?');
-  let n = 0;
-  for (const r of rows) {
-    const p = r.symbol === 'USD' ? 1 : r.symbol === 'EUR' ? eurUsd : data[r.coingecko_id]?.usd;
-    if (p > 0) { upd.run(p, d, r.symbol); n++; }
+  let updated = 0, total = 0;
+  for (const { t, rows } of lists) {
+    const upd = t.prepare('UPDATE prices SET usd_price = ?, price_date = ? WHERE symbol = ?');
+    for (const r of rows) {
+      total++;
+      const p = r.symbol === 'USD' ? 1 : r.symbol === 'EUR' ? eurUsd : data[r.coingecko_id]?.usd;
+      if (p > 0) { upd.run(p, d, r.symbol); updated++; }
+    }
   }
-  return { updated: n, total: rows.length };
+  return { updated, total, customers: lists.length };
 }
-app.post('/api/prices/refresh', wrap(async (_req, res) => res.json(await refreshPrices())));
+app.post('/api/prices/refresh', wrap(async (req, res) => {
+  const { updated, total } = await refreshPrices([req.user.id]);
+  res.json({ updated, total });
+}));
 
-// Background price refresh, so USD figures stay current without clicking. Positions are never touched.
+// Background price refresh for every customer, so USD figures stay current without clicking.
+// Positions are never touched.
 if (PRICE_REFRESH_HOURS > 0) {
-  const autoRefresh = () => refreshPrices()
-    .then((r) => console.log(`price refresh: ${r.updated} of ${r.total} updated`))
+  const autoRefresh = () => refreshPrices(tenants.ids())
+    .then((r) => console.log(`price refresh: ${r.updated} of ${r.total} updated across ${r.customers} customer(s)`))
     .catch((e) => console.warn(`price refresh failed: ${e.message}`));
-  setTimeout(autoRefresh, 60_000);
-  setInterval(autoRefresh, PRICE_REFRESH_HOURS * 3_600_000);
+  setTimeout(autoRefresh, 60_000).unref();
+  setInterval(autoRefresh, PRICE_REFRESH_HOURS * 3_600_000).unref();
 }
 
 // ---------- backup ----------
-// Full backup of every portfolio (version 2 adds portfolios and correction history; version 1 files still import).
+// Full backup of the signed-in customer's tracker, every portfolio (version 2 adds portfolios and correction
+// history; version 1 files still import). Restoring replaces only that customer's own data.
 app.get('/api/export', (_req, res) => {
   res.set('Content-Disposition', `attachment; filename="defi-tracker-${today()}.json"`);
   res.json({
@@ -510,12 +567,14 @@ app.post('/api/import', (req, res) => {
 
 // ---------- errors ----------
 app.use('/api', (_req, res) => res.status(404).json({ error: 'not found' }));
+// Internal errors are logged here and not shown to the browser.
 app.use((err, _req, res, _next) => {
-  const status = err.status || 500;
+  const status = err.status || err.statusCode || 500;
   if (status >= 500) console.error(err);
-  res.status(status).json({ error: err.message });
+  res.status(status).json({ error: status >= 500 ? 'Something went wrong on the server.' : err.message, ...(err instanceof HttpError && err.code ? { code: err.code } : {}) });
 });
 
 app.listen(PORT, () => {
-  console.log(`BitBlock DeFi Tracker is running: open http://localhost:${process.env.PUBLIC_PORT || PORT} (manual tracking; price refresh: ${PRICE_REFRESH_HOURS ? `every ${PRICE_REFRESH_HOURS}h` : 'off'})`);
+  const users = accounts.db.prepare('SELECT COUNT(*) n FROM users').get().n;
+  console.log(`BitBlock DeFi Tracker is running: open http://localhost:${process.env.PUBLIC_PORT || PORT} (${users} account(s); price refresh: ${PRICE_REFRESH_HOURS ? `every ${PRICE_REFRESH_HOURS}h` : 'off'})`);
 });

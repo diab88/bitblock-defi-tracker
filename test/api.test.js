@@ -1,48 +1,35 @@
-// End-to-end API tests: a real server on a throwaway database, no network.
+// End-to-end API tests of the tracker itself, signed in as the owner, on a throwaway data folder. No network.
+// The owner's tracker starts as a copy of a single-user database from before accounts existed.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { openDb } from '../server/db.js';
+import { startServer, client } from './helpers.js';
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'defi-api-test-'));
-const PORT = 18000 + Math.floor(Math.random() * 1000);
-const BASE = `http://127.0.0.1:${PORT}`;
-let server;
+const OWNER_PASSWORD = 'owner-test-password';
+let srv, owner;
+const call = (...a) => owner.call(...a);
+const ok = (...a) => owner.ok(...a);
 
 // A position tracked by an older version that synced from Zerion: linked to a synced item, with synced valuations.
 const SYNCED_KEY = 'zerion|0x1111111111111111111111111111111111111111|Aave|Base';
 before(async () => {
-  const db = openDb(path.join(dir, 'test.db'));
-  const w = db.prepare("INSERT INTO wallets (portfolio_id, name, address, kind, source, track_from) VALUES (1, 'Old synced', '0x5555555555555555555555555555555555555555', 'evm', 'metamask', '2026-01-01')").run().lastInsertRowid;
-  const p = db.prepare("INSERT INTO positions (portfolio_id, wallet_id, strategy, protocol, chain, currency, entry_date, deposit, debank_key) VALUES (1, ?, 'Lending / Supply', 'Synced-pos', 'Base', 'USD', '2026-01-01', 1000, ?)").run(w, SYNCED_KEY).lastInsertRowid;
-  for (const [date, amount] of [['2026-01-01', 1000], ['2026-02-01', 1040]]) db.prepare("INSERT INTO events (position_id, type, date, amount, note, source) VALUES (?, 'valuation', ?, ?, 'Zerion sync', 'zerion')").run(p, date, amount);
-  db.prepare("INSERT INTO debank_snapshots (wallet_id, provider, total_usd, items) VALUES (?, 'zerion', 1040, '[]')").run(w);
-  db.close();
-  server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/index.js'], {
-    env: { ...process.env, PORT: String(PORT), DB_PATH: path.join(dir, 'test.db'), PRICE_REFRESH_HOURS: '0', APP_PASSWORD: '' },
-    stdio: 'ignore',
+  srv = await startServer({
+    env: { ADMIN_USERNAME: 'owner', ADMIN_PASSWORD: OWNER_PASSWORD },
+    seed: (dir) => {
+      const db = openDb(path.join(dir, 'tracker.db'));
+      const w = db.prepare("INSERT INTO wallets (portfolio_id, name, address, kind, source, track_from) VALUES (1, 'Old synced', '0x5555555555555555555555555555555555555555', 'evm', 'metamask', '2026-01-01')").run().lastInsertRowid;
+      const p = db.prepare("INSERT INTO positions (portfolio_id, wallet_id, strategy, protocol, chain, currency, entry_date, deposit, debank_key) VALUES (1, ?, 'Lending / Supply', 'Synced-pos', 'Base', 'USD', '2026-01-01', 1000, ?)").run(w, SYNCED_KEY).lastInsertRowid;
+      for (const [date, amount] of [['2026-01-01', 1000], ['2026-02-01', 1040]]) db.prepare("INSERT INTO events (position_id, type, date, amount, note, source) VALUES (?, 'valuation', ?, ?, 'Zerion sync', 'zerion')").run(p, date, amount);
+      db.prepare("INSERT INTO debank_snapshots (wallet_id, provider, total_usd, items) VALUES (?, 'zerion', 1040, '[]')").run(w);
+      db.close();
+    },
   });
-  for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(`${BASE}/healthz`)).ok) return; } catch {}
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error('server did not start');
+  owner = client(srv.base);
+  await owner.ok('POST', '/api/auth/login', { username: 'owner', password: OWNER_PASSWORD });
 });
-after(() => { server?.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+after(() => srv?.stop());
 
-async function call(method, url, body, portfolio) {
-  const res = await fetch(BASE + url, {
-    method,
-    headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(portfolio ? { 'x-portfolio': String(portfolio) } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await res.json().catch(() => null);
-  return { status: res.status, data };
-}
-const ok = async (...a) => { const r = await call(...a); assert.ok(r.status < 300, `${a[0]} ${a[1]} → ${r.status} ${JSON.stringify(r.data)}`); return r.data; };
 const position = (overrides = {}) => ({ strategy: 'Staking', protocol: 'Test', chain: 'Base', currency: 'USD', entry_date: '2026-01-01', deposit: 1000, current_value: 1000, valuation_date: '2026-01-01', ...overrides });
 
 let A, B, walletA, walletsB, synced;
