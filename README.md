@@ -133,7 +133,8 @@ Nothing is imported or synced. You add each position and record what happens to 
 
 The only outside call is to CoinGecko for USD prices of the currencies the positions use (ETH, SOL, EUR…). It runs
 in the background every `PRICE_REFRESH_HOURS` for every account, and from *Refresh from CoinGecko* on the Prices page
-for your own tracker. Prices are fetched once and shared between accounts (cached 10 minutes). Prices can also be set by hand.
+for your own tracker. A new account, and a currency added with a CoinGecko id, gets its price right away; prices typed
+by hand are only replaced by a refresh. Prices are fetched once and shared between accounts (cached 10 minutes).
 
 ## API
 

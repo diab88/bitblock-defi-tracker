@@ -695,7 +695,7 @@ async function renderPrices() {
 // ---------- guide ----------
 function renderGuide() {
   const prices = meta.priceRefreshHours
-    ? `The one thing fetched automatically is market prices from CoinGecko (every ${meta.priceRefreshHours} hours, or with <em>Refresh from CoinGecko</em> on the <a href="#/prices">Prices</a> page)`
+    ? `The one thing fetched automatically is market prices from CoinGecko (every ${meta.priceRefreshHours} hours and for each currency you add, or with <em>Refresh from CoinGecko</em> on the <a href="#/prices">Prices</a> page)`
     : `The one thing fetched from outside is market prices from CoinGecko, only when you click <em>Refresh from CoinGecko</em> on the <a href="#/prices">Prices</a> page`;
   view.innerHTML = `<div class="guide"><div class="page-head"><div><h1>Guide</h1><p>How to use the app and where its numbers come from.</p></div></div>
   <div class="card">

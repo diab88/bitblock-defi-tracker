@@ -23,7 +23,8 @@ export const db = new Proxy({}, {
   },
 });
 
-export function createTenants(dir) {
+// onCreate(userId) is called when a customer's tracker file is created (e.g. to fill in market prices).
+export function createTenants(dir, { onCreate } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   const open = new Map();
   const fileOf = (userId) => path.join(dir, `u${Number(userId)}.db`);
@@ -34,7 +35,12 @@ export function createTenants(dir) {
     // Opens (and on first use creates, with the default portfolio and currency list) a customer's database.
     get(userId) {
       let t = open.get(userId);
-      if (!t) { t = openDb(fileOf(userId)); open.set(userId, t); }
+      if (!t) {
+        const isNew = !fs.existsSync(fileOf(userId));
+        t = openDb(fileOf(userId));
+        open.set(userId, t);
+        if (isNew) onCreate?.(userId);
+      }
       return t;
     },
     // Customers that have a tracker file.

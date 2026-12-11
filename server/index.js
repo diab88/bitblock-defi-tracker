@@ -24,7 +24,8 @@ const DATA_DIR = process.env.DATA_DIR || path.join(root, 'data');
 // back office; the file itself is never changed.
 const LEGACY_DB = process.env.DB_PATH || path.join(DATA_DIR, 'tracker.db');
 const accounts = openAccounts(path.join(DATA_DIR, 'accounts.db'));
-const tenants = createTenants(path.join(DATA_DIR, 'tenants'));
+// A new customer's tracker gets market prices right away, not at the next background refresh.
+const tenants = createTenants(path.join(DATA_DIR, 'tenants'), { onCreate: (userId) => fillMissingPrices(userId) });
 
 // ---------- the admin and the back office ----------
 // There is one admin, named by ADMIN_USERNAME (default Diablo_Defi). It has no tracker: it only manages customer
@@ -480,7 +481,11 @@ app.delete('/api/wallets/:id', (req, res) => {
 });
 
 // ---------- prices ----------
-app.get('/api/prices', (_req, res) => res.json(db.prepare('SELECT * FROM prices ORDER BY rowid').all()));
+app.get('/api/prices', wrap(async (req, res) => {
+  // Fill in currencies that have no price yet (new account, newly added currency); after 6 s show what there is.
+  await Promise.race([fillMissingPrices(req.user.id), new Promise((r) => setTimeout(r, 6_000).unref())]);
+  res.json(db.prepare('SELECT * FROM prices ORDER BY rowid').all());
+}));
 
 app.post('/api/prices', (req, res) => {
   const symbol = text(req.body.symbol);
@@ -505,8 +510,10 @@ app.delete('/api/prices/:symbol', (req, res) => {
 
 // Each customer has their own currency list (and can type prices by hand); market prices are fetched once
 // for all of them and written into each customer's list.
-async function refreshPrices(userIds) {
-  const lists = userIds.map((id) => ({ t: tenants.get(id) })).map((x) => ({ ...x, rows: x.t.prepare('SELECT * FROM prices').all() }));
+// With onlyMissing, only currencies without a price are filled, so prices typed by hand stay as they are.
+async function refreshPrices(userIds, { onlyMissing = false } = {}) {
+  const sql = `SELECT * FROM prices${onlyMissing ? ' WHERE usd_price IS NULL' : ''}`;
+  const lists = userIds.map((id) => ({ t: tenants.get(id) })).map((x) => ({ ...x, rows: x.t.prepare(sql).all() }));
   const ids = [...new Set(lists.flatMap((x) => x.rows.map((r) => r.coingecko_id).filter(Boolean)))];
   const { data, eurUsd } = await fetchCoingeckoPrices(ids);
   const d = today();
@@ -521,6 +528,24 @@ async function refreshPrices(userIds) {
   }
   return { updated, total, customers: lists.length };
 }
+// Market prices for a customer's currencies that have a CoinGecko id (or are EUR) but no price yet. Runs when a
+// tracker is created and when the Prices page loads, unless the price refresh is off. Never throws. After CoinGecko
+// fails, waits 2 minutes before asking again, so a page load doesn't wait on an outage every time.
+const filling = new Map(); // user id → the fill in progress
+let priceFillFailedAt = 0;
+function fillMissingPrices(userId) {
+  if (!(PRICE_REFRESH_HOURS > 0) || Date.now() - priceFillFailedAt < 120_000) return Promise.resolve();
+  if (filling.has(userId)) return filling.get(userId);
+  const missing = tenants.get(userId).prepare(
+    "SELECT 1 FROM prices WHERE usd_price IS NULL AND (coingecko_id IS NOT NULL OR symbol = 'EUR') LIMIT 1").get();
+  if (!missing) return Promise.resolve();
+  const p = refreshPrices([userId], { onlyMissing: true })
+    .catch((e) => { priceFillFailedAt = Date.now(); console.warn(`price fill failed: ${e.message}`); })
+    .finally(() => filling.delete(userId));
+  filling.set(userId, p);
+  return p;
+}
+
 app.post('/api/prices/refresh', wrap(async (req, res) => {
   const { updated, total } = await refreshPrices([req.user.id]);
   res.json({ updated, total });
