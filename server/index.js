@@ -69,6 +69,11 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: '5mb' }));
 
 app.get('/healthz', (_req, res) => res.json({ ok: true }));
+// Short links to pages of the app, e.g. https://tracker.example.com/admin. Signed-out visitors see the sign-in
+// form first and land on the page after signing in.
+for (const [from, to] of [['/admin', 'admin'], ['/signin', 'signin'], ['/login', 'signin'], ['/signup', 'signup']]) {
+  app.get(from, (_req, res) => res.redirect(302, `/#/${to}`));
+}
 
 // The page's own files must be re-checked on every load: a cached app.js from before an update would talk to
 // the new server with old expectations. ("no-cache" = revalidate via ETag, so unchanged files cost a 304.)

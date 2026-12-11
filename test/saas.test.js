@@ -138,6 +138,16 @@ test('security headers are set on every response', async () => {
   assert.equal(r.headers.get('x-powered-by'), null);
 });
 
+test('short links open the Admin page and the sign-in and sign-up forms', async () => {
+  for (const [from, to] of [['/admin', '/#/admin'], ['/signin', '/#/signin'], ['/login', '/#/signin'], ['/signup', '/#/signup']]) {
+    const r = await fetch(`${srv.base}${from}`, { redirect: 'manual' });
+    assert.equal(r.status, 302, from);
+    assert.equal(r.headers.get('location'), to, from);
+  }
+  const home = await fetch(`${srv.base}/`).then((r) => r.text());
+  assert.match(home, /<meta name="description"/);
+});
+
 test('customers cannot open the back office', async () => {
   const alice = client(srv.base);
   await alice.ok('POST', '/api/auth/login', { username: 'alice', password: 'alice-password-1' });

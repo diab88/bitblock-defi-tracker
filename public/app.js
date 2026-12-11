@@ -145,7 +145,7 @@ function openPortfolioManager() {
 // ---------- router ----------
 const routes = { dashboard: renderDashboard, positions: renderPositions, wallets: renderWallets, prices: renderPrices, guide: renderGuide, admin: renderAdmin };
 async function route() {
-  if (!me) return;
+  if (!me) { if (!leaving) renderSignedOut(); return; }
   let name = (location.hash.replace('#/', '') || 'dashboard').split('?')[0];
   if (name === 'admin' && me.role !== 'admin') name = 'dashboard';
   $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === name));
@@ -768,16 +768,157 @@ async function signOut() {
   location.reload();
 }
 
-function renderAuth(signupOpen, mode = 'signin') {
+// ---------- signed out: landing page, sign-in and sign-up ----------
+// #/ (or no hash) is the public landing page; #/signin and #/signup are the forms. Any tracker route (#/admin,
+// #/positions…) opened while signed out shows the sign-in form and opens that page after signing in.
+let signupOpen = true;
+const signedOutRoute = () => (location.hash.replace(/^#\/?/, '') || '').split('?')[0];
+function renderSignedOut() {
+  const name = signedOutRoute();
+  if (name === 'signup') return renderAuth(signupOpen ? 'signup' : 'signin');
+  if (name === 'signin' || routes[name]) return renderAuth('signin');
+  renderLanding();
+}
+
+const lpIcon = (paths) => `<svg viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
+const LP_FEATURES = [
+  ['<path d="M5 4h11l3 3v13H5z"/><path d="M8.5 10h7M8.5 13.5h7M8.5 17h4"/>', 'Every position in one journal',
+    'Deposits, value updates, withdrawals, rewards, fees and closing, each as a dated entry. One row per position, on any chain and in any strategy.'],
+  ['<path d="M4 19h16"/><path d="m5 15 4.5-4.5 3.5 3L19 7"/><path d="M15 7h4v4"/>', 'Returns you can trust',
+    'Profit and loss, total return and simple annualized yield for every position, compared with your own target return.'],
+  ['<rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M3.5 10h17M10 10v10"/>', 'Dashboard and charts',
+    'Value over time, a strategy × chain matrix, and totals in USD plus each currency in its own units.'],
+  ['<path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H18v4"/><rect x="4" y="7" width="16" height="12" rx="2"/><path d="M16 13h.01"/>', 'Separate portfolios',
+    'Keep personal and fund money apart. Each portfolio has its own wallets, positions and totals.'],
+  ['<circle cx="12" cy="12" r="8.5"/><path d="M14.8 9.2c-.5-.9-1.6-1.4-2.8-1.4-1.6 0-2.8.8-2.8 2.1 0 3 5.6 1.6 5.6 4.3 0 1.3-1.2 2.1-2.8 2.1-1.3 0-2.4-.6-2.9-1.5M12 6v1.8M12 16.2V18"/>', 'Live USD prices',
+    'ETH, SOL, EUR and the other currencies you use are priced from CoinGecko automatically. You can also set a price by hand.'],
+  ['<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v4h4"/><path d="M12 8.5V12l2.5 2"/>', 'Corrections with history',
+    'Fix any entry in place. Every edit and deletion is kept in the history and can be undone.'],
+];
+const LP_STEPS = [
+  ['Create your account', 'Pick a username and a password. No email address, no wallet, no API keys.',
+    'Get your account', 'The operator sets it up and gives you a one-time password. You choose your own when you first sign in.'],
+  ['Add your positions', 'Enter the deposit, date, currency, chain, strategy and wallet for each position.'],
+  ['Update when you check', 'Record the current value, rewards and withdrawals. The dashboard does the math.'],
+];
+const LP_PRIVACY = [
+  'A separate database for every account. No other account can reach yours.',
+  'Nothing connects to your wallet or exchange. The tracker never reads a balance or signs anything.',
+  'The operator of this service sees usage counts, such as how many positions you have, but never your amounts.',
+  'Passwords are stored as one-way hashes, and repeated wrong passwords are blocked.',
+  'Download your whole tracker as JSON or CSV at any time.',
+];
+const LP_FAQ = [
+  ['Do I need to connect a wallet?', 'No. You enter every position yourself. Wallets are only labels, with an optional address kept for your reference.'],
+  ['Who can see my positions?', 'Only you. The operator can see that your account exists and how much it is used, never the positions or amounts in it.'],
+  ['How are returns calculated?', 'Profit and loss = current value + withdrawals + rewards − fees − deposit. Total return = profit ÷ deposit. Annualized = total return × 365 ÷ days held.'],
+  ['What if I forget my password?', 'There is no email reset. Ask the operator of this service: you get a one-time password and choose a new one when you sign in.'],
+  ['Can I take my data with me?', 'Yes. Download a JSON backup or a CSV of all positions and entries from the Guide page at any time.'],
+];
+
+// Example dashboard for the landing page. Illustrative numbers only.
+function lpPreview() {
+  const pts = [44.1, 44.6, 45.9, 45.2, 46.8, 47.9, 47.1, 48.8, 50.2, 49.6, 51.3, 52.9];
+  const w = 520, h = 150, min = 43, max = 54;
+  const xy = pts.map((v, i) => [Math.round((i / (pts.length - 1)) * w), Math.round(h - ((v - min) / (max - min)) * h)]);
+  const line = xy.map(([x, y], i) => `${i ? 'L' : 'M'}${x} ${y}`).join(' ');
+  const rows = [['ETH / USDC liquidity', 'Arbitrum', 'LP', '+18.4%'], ['SOL staking', 'Solana', 'Staking', '+7.1%'], ['USDC lending', 'Base', 'Lending', '+5.3%']];
+  return `<div class="lp-window" aria-label="Example dashboard with illustrative numbers">
+    <div class="lp-window-bar"><span></span><span></span><span></span><em>Dashboard · example data</em></div>
+    <div class="lp-window-body">
+      <div class="lp-kpis">
+        <div class="lp-kpi hero"><div class="label">Current value</div><div class="value">$52,914</div><div class="sub">across 3 open positions</div></div>
+        <div class="lp-kpi"><div class="label">Profit / loss</div><div class="value pos">+$4,664</div><div class="sub">+9.7% total return</div></div>
+        <div class="lp-kpi"><div class="label">Annualized</div><div class="value">14.2%</div><div class="sub">target 12%</div></div>
+      </div>
+      <div class="lp-chart"><div class="label">Portfolio value, last 12 months</div>
+        <svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
+          <defs><linearGradient id="lpFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="lp-stop-a"/><stop offset="1" class="lp-stop-b"/></linearGradient></defs>
+          <path class="lp-area" d="${line} L${w} ${h} L0 ${h} Z"/><path class="lp-line" d="${line}"/>
+        </svg></div>
+      <div class="lp-rows">${rows.map(([n, c, s, r]) => `<div class="lp-row"><span class="lp-row-name">${n}</span><span class="tag">${c}</span><span class="tag accent">${s}</span><span class="pos num">${r}</span></div>`).join('')}</div>
+    </div></div>`;
+}
+
+function renderLanding() {
+  me = null;
+  document.body.classList.add('signed-out', 'landing');
+  const join = signupOpen
+    ? '<a class="btn primary" href="#/signup">Create your account</a><a class="btn" href="#/signin">Sign in</a>'
+    : '<a class="btn primary" href="#/signin">Sign in</a>';
+  view.innerHTML = `<div class="lp">
+    <header class="lp-nav">
+      <a class="lp-brand" href="#/"><img src="/logo.png" alt="" width="36" height="36"><span class="brand-text"><span class="brand-name">BitBlock</span><span class="brand-sub"><b>DeFi Tracker</b></span></span></a>
+      <nav class="lp-links" aria-label="Page sections"><button data-goto="lpFeatures">Features</button><button data-goto="lpSteps">How it works</button><button data-goto="lpPrivacy">Privacy</button><button data-goto="lpFaq">FAQ</button></nav>
+      <div class="lp-nav-actions">
+        <button class="icon-btn" id="lpTheme" aria-label="Switch light / dark"><svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></svg></button>
+        <a class="btn ghost" href="#/signin">Sign in</a>${signupOpen ? '<a class="btn primary" href="#/signup">Create account</a>' : ''}
+      </div>
+    </header>
+
+    <section class="lp-hero">
+      <div class="lp-hero-text">
+        <span class="lp-eyebrow">DeFi position journal</span>
+        <h1>Know what every DeFi position <span class="lp-accent">really earns</span>.</h1>
+        <p class="lp-lead">Log deposits, value updates, rewards, fees and withdrawals as they happen. BitBlock works out profit, total return and annualized yield for each position and across your whole portfolio.</p>
+        <div class="lp-cta">${join}</div>
+        ${signupOpen ? '' : '<p class="lp-invite">New accounts are by invitation. Ask the operator of this service for one.</p>'}
+        <ul class="lp-checks"><li>No wallet connection</li><li>No exchange API keys</li><li>Private to your account</li></ul>
+      </div>
+      ${lpPreview()}
+    </section>
+
+    <section class="lp-section" id="lpFeatures">
+      <div class="lp-head"><span class="lp-eyebrow">Features</span><h2>Everything the spreadsheet did, without the spreadsheet</h2>
+        <p>The same position journal and formulas as the BitBlock DeFi strategy tracker, with charts and live prices added.</p></div>
+      <div class="lp-grid">${LP_FEATURES.map(([icon, t, d]) => `<div class="lp-card"><span class="lp-icon">${lpIcon(icon)}</span><h3>${t}</h3><p>${d}</p></div>`).join('')}</div>
+      <div class="lp-formula"><span><b>P/L</b> = value + withdrawals + rewards − fees − deposit</span><span><b>Total return</b> = P/L ÷ deposit</span><span><b>Annualized</b> = total return × 365 ÷ days</span></div>
+    </section>
+
+    <section class="lp-section" id="lpSteps">
+      <div class="lp-head"><span class="lp-eyebrow">How it works</span><h2>Three steps, then just keep it up to date</h2></div>
+      <ol class="lp-steps">${LP_STEPS.map(([t, d, tInvite, dInvite]) => (signupOpen || !tInvite ? [t, d] : [tInvite, dInvite])).map(([t, d], i) => `<li><span class="lp-step-n">${i + 1}</span><h3>${t}</h3><p>${d}</p></li>`).join('')}</ol>
+    </section>
+
+    <section class="lp-section lp-privacy" id="lpPrivacy">
+      <div class="lp-head"><span class="lp-eyebrow">Privacy</span><h2>Your numbers stay yours</h2>
+        <p>Every account gets its own tracker. Nobody else, including other customers, can open it.</p></div>
+      <ul class="lp-list">${LP_PRIVACY.map((t) => `<li>${lpIcon('<path d="m5 12.5 4.5 4.5L19 7.5"/>')}<span>${t}</span></li>`).join('')}</ul>
+    </section>
+
+    <section class="lp-section" id="lpFaq">
+      <div class="lp-head"><span class="lp-eyebrow">FAQ</span><h2>Questions</h2></div>
+      <div class="lp-faq">${LP_FAQ.map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`).join('')}</div>
+    </section>
+
+    <section class="lp-band">
+      <h2>${signupOpen ? 'Start your tracker' : 'Already have an account?'}</h2>
+      <p>${signupOpen ? 'A username and a password is all it takes.' : 'Sign in to open your tracker.'}</p>
+      <div class="lp-cta">${join}</div>
+    </section>
+
+    <footer class="lp-foot">
+      <span>© ${new Date().getFullYear()} BitBlock Finance · DeFi Tracker</span>
+      <span>Not financial advice. The tracker shows the numbers you enter.</span>
+    </footer>
+  </div>`;
+  $$('[data-goto]').forEach((b) => (b.onclick = () => document.getElementById(b.dataset.goto)?.scrollIntoView({ behavior: 'smooth', block: 'start' })));
+  $('#lpTheme').onclick = toggleTheme;
+  window.scrollTo(0, 0);
+}
+
+function renderAuth(mode = 'signin') {
   me = null;
   document.body.classList.add('signed-out');
+  document.body.classList.remove('landing');
   const signup = mode === 'signup' && signupOpen;
+  const forAdmin = signedOutRoute() === 'admin';
   view.innerHTML = `<div class="auth">
-    <div class="auth-brand"><img src="/logo.png" alt="" width="44" height="44"><span class="brand-text"><span class="brand-name">BitBlock</span><span class="brand-sub"><b>DeFi Tracker</b></span></span></div>
+    <a class="auth-brand" href="#/"><img src="/logo.png" alt="" width="44" height="44"><span class="brand-text"><span class="brand-name">BitBlock</span><span class="brand-sub"><b>DeFi Tracker</b></span></span></a>
     <div class="card">
       ${signupOpen ? `<div class="segmented" id="authMode"><button type="button" data-mode="signin" class="${signup ? '' : 'on'}">Sign in</button><button type="button" data-mode="signup" class="${signup ? 'on' : ''}">Create account</button></div>` : ''}
-      <h1>${signup ? 'Create your account' : 'Sign in'}</h1>
-      <p class="intro">${signup ? 'Your own private tracker: only you can see your portfolios and positions.' : 'Welcome back. Sign in to your tracker.'}</p>
+      <h1>${signup ? 'Create your account' : forAdmin ? 'Sign in to the Admin page' : 'Sign in'}</h1>
+      <p class="intro">${signup ? 'Your own private tracker: only you can see your portfolios and positions.' : forAdmin ? 'Use the owner account. The Admin page opens after you sign in.' : 'Welcome back. Sign in to your tracker.'}</p>
       <p class="error hidden" id="authError" role="alert"></p>
       <form class="form" id="authForm">
         <label class="full">Username${signup ? ' <span class="hint">3–32 characters: lowercase letters, digits, . _ -</span>' : ''}
@@ -788,8 +929,13 @@ function renderAuth(signupOpen, mode = 'signin') {
         <button class="btn primary block full" type="submit">${signup ? 'Create account' : 'Sign in'}</button>
       </form>
       <p class="foot">${signup ? 'Your username can’t be changed later.' : 'Forgot your password? Ask the owner to reset it.'}</p>
-    </div></div>`;
-  $$('#authMode button').forEach((b) => (b.onclick = () => renderAuth(signupOpen, b.dataset.mode)));
+    </div>
+    <a class="auth-back" href="#/">← Back to the home page</a></div>`;
+  // Switching between the two forms keeps the address in step, unless it points at a tracker page to open next.
+  $$('#authMode button').forEach((b) => (b.onclick = () => {
+    if (['signin', 'signup'].includes(signedOutRoute())) history.replaceState(null, '', `#/${b.dataset.mode}`);
+    renderAuth(b.dataset.mode);
+  }));
   const form = $('#authForm');
   const fail = (msg) => { $('#authError').textContent = msg; $('#authError').classList.remove('hidden'); };
   form.querySelector('input').focus();
@@ -805,7 +951,7 @@ function renderAuth(signupOpen, mode = 'signin') {
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       try { localStorage.removeItem('portfolio'); } catch {}
       leaving = true;
-      location.hash = '#/dashboard';
+      if (!routes[signedOutRoute()]) location.hash = '#/dashboard'; // otherwise open the page that was asked for
       location.reload();
     } catch (err) { fail(err.message); btn.disabled = false; }
   };
@@ -1000,12 +1146,13 @@ $('#portfolioManage').onclick = guard(async () => { await loadMeta(); openPortfo
 // Dark navy is the brand default; light is opt-in.
 const isLight = () => document.documentElement.dataset.theme === 'light';
 const syncThemeLabel = () => { $('#themeToggle span').textContent = isLight() ? 'Dark mode' : 'Light mode'; };
-$('#themeToggle').onclick = () => {
+function toggleTheme() {
   document.documentElement.dataset.theme = isLight() ? 'dark' : 'light';
   try { localStorage.setItem('theme', document.documentElement.dataset.theme); } catch {}
   syncThemeLabel();
-  rerender();
-};
+  if (me) rerender(); // charts pick up the new colours; the signed-out pages are plain CSS
+}
+$('#themeToggle').onclick = toggleTheme;
 syncThemeLabel();
 $('#menuBtn').onclick = () => {
   const open = $('#sidebar').classList.toggle('open');
@@ -1020,7 +1167,8 @@ Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
   let s;
   try { s = await fetch('/api/auth/me').then((r) => r.json()); }
   catch { view.innerHTML = '<div class="card empty"><h2>Can’t reach the server</h2><p>Check your connection and reload the page.</p></div>'; return; }
-  if (!s.user) return renderAuth(s.signupOpen);
+  signupOpen = s.signupOpen;
+  if (!s.user) return renderSignedOut();
   me = s.user;
   renderAccount();
   if (me.mustChangePassword) return openPasswordForm(true);

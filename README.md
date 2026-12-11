@@ -30,6 +30,9 @@ ready-made [`fly.toml`](fly.toml).
 
 ## Accounts and the Admin page
 
+- **Pages:** `/` is the public landing page (what the tracker does, how it works, privacy, FAQ) with *Sign in* and
+  *Create account*. Short links: `/signin`, `/signup` and `/admin` (the owner's Admin page; it asks for the sign-in
+  first and opens after it). When sign-ups are set to invite only, the landing page shows *Sign in* only.
 - **Customers** create an account on the sign-in page (when sign-ups are open), or the owner adds them on the Admin page
   and sends them a one-time password. They choose their own password at first sign-in.
 - **Each tracker is separate:** every account has its own file, `DATA_DIR/tenants/u<id>.db`, holding its portfolios,

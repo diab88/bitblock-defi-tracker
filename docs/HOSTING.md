@@ -61,8 +61,8 @@ The repo includes [`fly.toml`](../fly.toml). Run these from the project folder.
    ```bash
    fly deploy --ha=false
    ```
-6. Open `https://your-app-name.fly.dev`, sign in as the owner, and change the password (lock icon at the bottom of
-   the sidebar). After that the `ADMIN_PASSWORD` secret is no longer used. You can remove it with
+6. Open `https://your-app-name.fly.dev/admin`, sign in as the owner, and change the password (lock icon at the
+   bottom of the sidebar). Customers start at `https://your-app-name.fly.dev`, the public landing page. After that the `ADMIN_PASSWORD` secret is no longer used. You can remove it with
    `fly secrets unset ADMIN_PASSWORD`.
 
 ### Your own domain
