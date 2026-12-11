@@ -1,37 +1,38 @@
-# Fly.io: one always-on machine with the SQLite data on a persistent volume at /data.
-# Setup and costs: docs/HOSTING.md
-app = "bitblock-defi-tracker"   # must be unique on Fly.io: change it
-primary_region = "fra"          # Frankfurt; other EU regions: ams, cdg, lhr, arn
+# fly.toml app configuration file generated for bitblock-defi-tracker on 2026-12-11T17:09:55Z
+#
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
+#
+
+app = 'bitblock-defi-tracker'
+primary_region = 'fra'
 
 [build]
-  dockerfile = "Dockerfile"
+  dockerfile = 'Dockerfile'
 
 [env]
-  DATA_DIR = "/data"
-  PRICE_REFRESH_HOURS = "12"
-  # The admin chooses its password at the first sign-in in the back office; its address is in `fly logs`.
-  # Optional: fly secrets set ADMIN_PATH=... for an address of your own choosing.
+  DATA_DIR = '/data'
+  PRICE_REFRESH_HOURS = '12'
 
-[mounts]
-  source = "data"
-  destination = "/data"
-  initial_size = "1gb"
-  snapshot_retention = 30       # daily volume snapshots, kept 30 days
+[[mounts]]
+  source = 'data'
+  destination = '/data'
+  initial_size = '1gb'
+  snapshot_retention = 30
 
 [http_service]
   internal_port = 8080
   force_https = true
-  auto_stop_machines = "off"    # always on: no cold start, and the background price refresh keeps running
+  auto_stop_machines = 'off'
   auto_start_machines = true
   min_machines_running = 1
 
   [[http_service.checks]]
-    grace_period = "15s"
-    interval = "30s"
-    method = "GET"
-    path = "/healthz"
-    timeout = "5s"
+    interval = '30s'
+    timeout = '5s'
+    grace_period = '15s'
+    method = 'GET'
+    path = '/healthz'
 
 [[vm]]
-  size = "shared-cpu-1x"
-  memory = "256mb"              # plenty for ~60 accounts; raise to 512mb if the dashboard ever feels slow
+  size = 'shared-cpu-1x'
+  memory = '256mb'
