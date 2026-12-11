@@ -62,14 +62,14 @@ The repo includes [`fly.toml`](../fly.toml). Run these from the project folder.
    ```bash
    fly deploy --ha=false
    ```
-6. Find the back office's address in the log, the line `Back office (keep this address private): …`:
+6. Find the back office's address in the log: the line `Back office (keep this address private): https://your-app-name.fly.dev/bo-…/`.
+   It's in the dashboard under the app's **Monitoring** page, or:
    ```bash
-   fly logs --no-tail
+   fly logs --no-tail | grep "Back office"
    ```
-   The log shows the machine's own address (`http://localhost:8080/…`): open the same path on
-   `https://your-app-name.fly.dev/…`. Enter the admin username `Diablo_Defi` and choose your password: it is saved,
-   and from then on asked for. Do this right after the first deploy. Customers start at
-   `https://your-app-name.fly.dev`, the public landing page.
+   The line is printed at every start, so if it has scrolled away, restart the machine. Open the address, enter the
+   admin username `Diablo_Defi` and choose your password: it is saved, and from then on asked for. Do this right after
+   the first deploy. Customers start at `https://your-app-name.fly.dev`, the public landing page.
 
 ### Your own domain
 
@@ -81,6 +81,7 @@ certificate was issued:
 ```bash
 fly certs check tracker.example.com
 ```
+To have the log show the back office on that domain, set `fly secrets set PUBLIC_URL=https://tracker.example.com`.
 
 ### Moving your current data over
 

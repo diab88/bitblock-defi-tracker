@@ -352,3 +352,18 @@ test('the back office address is random unless ADMIN_PATH is set, and must be ha
   await assert.rejects(startServer({ env: { ADMIN_PATH: 'admin' } }), /not valid/);
   await assert.rejects(startServer({ env: { ADMIN_PATH: 'short' } }), /not valid/);
 });
+
+test('the log shows the address people use: fly.dev on Fly.io, or PUBLIC_URL', async () => {
+  const backOffice = (s) => /Back office \(keep this address private\): (\S+)/.exec(s.output())?.[1];
+  for (const [env, expected] of [
+    [{ FLY_APP_NAME: 'my-tracker' }, `https://my-tracker.fly.dev/${BACK_OFFICE}/`],
+    [{ FLY_APP_NAME: 'my-tracker', PUBLIC_URL: 'https://tracker.example.com/' }, `https://tracker.example.com/${BACK_OFFICE}/`],
+    [{ PUBLIC_URL: 'not an address' }, new RegExp(`^http://localhost:\\d+/${BACK_OFFICE}/$`)],
+  ]) {
+    const s = await startServer({ env });
+    try {
+      if (expected instanceof RegExp) assert.match(backOffice(s), expected);
+      else assert.equal(backOffice(s), expected);
+    } finally { s.stop(); }
+  }
+});

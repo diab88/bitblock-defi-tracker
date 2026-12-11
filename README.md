@@ -99,6 +99,7 @@ Your data is still there, but that app doesn't see it.
 |---|---|---|
 | `ADMIN_USERNAME` | `Diablo_Defi` | The admin's username (the password is chosen at the first sign-in) |
 | `ADMIN_PATH` | random | The back office's address, `/<ADMIN_PATH>/`: 8–64 letters, digits, `-` or `_` |
+| `PUBLIC_URL` | – | The site's address for the startup log, e.g. `https://tracker.example.com`. On Fly.io the log shows `https://<app>.fly.dev` without it |
 | `SIGNUP` | `open` | Starting value of the *Sign-ups open / Invite only* switch (`closed` = invite only) |
 | `PRICE_REFRESH_HOURS` | `12` | CoinGecko price refresh for every account; `0` turns it off |
 | `SIGNUPS_PER_HOUR` | `10` | New accounts allowed per IP address per hour |

@@ -14,7 +14,7 @@ export async function startServer({ env = {}, seed } = {}) {
   const port = 18000 + Math.floor(Math.random() * 2000);
   const base = `http://127.0.0.1:${port}`;
   const proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/index.js'], {
-    env: { ...process.env, PORT: String(port), DATA_DIR: dir, PRICE_REFRESH_HOURS: '0', SIGNUPS_PER_HOUR: '1000', ADMIN_USERNAME: '', ADMIN_PATH: BACK_OFFICE, DB_PATH: '', ...env },
+    env: { ...process.env, PORT: String(port), DATA_DIR: dir, PRICE_REFRESH_HOURS: '0', SIGNUPS_PER_HOUR: '1000', ADMIN_USERNAME: '', ADMIN_PATH: BACK_OFFICE, DB_PATH: '', PUBLIC_URL: '', FLY_APP_NAME: '', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';

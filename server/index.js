@@ -597,9 +597,19 @@ app.use((err, _req, res, _next) => {
   res.status(status).json({ error: status >= 500 ? 'Something went wrong on the server.' : err.message, ...(err instanceof HttpError && err.code ? { code: err.code } : {}) });
 });
 
+// The address people use, for the startup log: PUBLIC_URL if set (e.g. your own domain), the app's fly.dev address on
+// Fly.io (Fly sets FLY_APP_NAME), otherwise this computer.
+function siteAddress() {
+  const url = (process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  if (/^https?:\/\/[^\s/]+$/.test(url)) return url;
+  if (url) console.warn(`PUBLIC_URL "${url}" is not a site address like https://tracker.example.com; ignoring it.`);
+  if (/^[a-z0-9-]+$/.test(process.env.FLY_APP_NAME || '')) return `https://${process.env.FLY_APP_NAME}.fly.dev`;
+  return `http://localhost:${process.env.PUBLIC_PORT || PORT}`;
+}
+
 app.listen(PORT, () => {
   const users = accounts.db.prepare('SELECT COUNT(*) n FROM users').get().n;
-  const site = `http://localhost:${process.env.PUBLIC_PORT || PORT}`;
+  const site = siteAddress();
   console.log(`BitBlock DeFi Tracker is running: open ${site} (${users} customer account(s); price refresh: ${PRICE_REFRESH_HOURS ? `every ${PRICE_REFRESH_HOURS}h` : 'off'})`);
   console.log(`Back office (keep this address private): ${site}/${ADMIN_PATH}/`);
   if (!accounts.admin().password_hash) console.log(`First sign-in to the back office: enter the username "${adminAccount.username}" and choose your password there.`);
