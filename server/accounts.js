@@ -1,5 +1,8 @@
-// Customer accounts, sign-in sessions and the account activity log. They live in their own database
-// (accounts.db), apart from every customer's tracker data, which is one file per customer (see tenants.js).
+// Customer accounts, sign-in sessions, the activity log and the one admin account. They live in their own
+// database (accounts.db), apart from every customer's tracker data, which is one file per customer (see tenants.js).
+//
+// The admin is not a customer: it has no tracker, its own table and its own sessions, and signs in only on the
+// back office's hidden address (see backoffice.js). There is exactly one admin; nobody can create another.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +16,7 @@ const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,31}$/;
 export const MIN_PASSWORD = 10;
 const MAX_PASSWORD = 200;
 export const SESSION_DAYS = 30;
+export const ADMIN_SESSION_HOURS = 12;
 // The activity log holds IP addresses and browser details: personal data, so it is only kept this long.
 export const ACTIVITY_RETENTION_DAYS = 90;
 
@@ -65,7 +69,7 @@ export function openAccounts(file) {
       role TEXT NOT NULL DEFAULT 'customer' CHECK (role IN ('customer', 'admin')),
       status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
       must_change_password INTEGER NOT NULL DEFAULT 0, -- set after the admin creates or resets the account
-      created_by TEXT NOT NULL DEFAULT 'signup',     -- signup | admin | setup
+      created_by TEXT NOT NULL DEFAULT 'signup',     -- signup | admin | legacy (earlier tracker moved in) | setup (3.0)
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       last_login_at TEXT,
       last_seen_at TEXT,
@@ -95,7 +99,33 @@ export function openAccounts(file) {
     CREATE INDEX IF NOT EXISTS activity_at ON activity(at);
     CREATE INDEX IF NOT EXISTS activity_user ON activity(username, kind, at);
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    -- Which customers used the tracker on which day (for "active today / this week" and the daily chart).
+    CREATE TABLE IF NOT EXISTS daily_active (
+      day TEXT NOT NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY (day, user_id)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS admin (
+      id INTEGER PRIMARY KEY CHECK (id = 1),          -- one row: there is exactly one admin
+      username TEXT NOT NULL,                        -- as written (e.g. Diablo_Defi); matched without case
+      password_hash TEXT,                            -- empty until the admin chooses a password at first sign-in
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      password_set_at TEXT,
+      last_login_at TEXT,
+      login_count INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS admin_sessions (
+      token_hash TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+      expires_at TEXT NOT NULL,
+      ip TEXT,
+      user_agent TEXT
+    );
   `);
+  // Before the admin had its own account, admins were customers with an extra role and their own tracker.
+  // They become ordinary customers (keeping their tracker); the back office belongs to the one admin only.
+  const formerAdmins = db.prepare("UPDATE users SET role = 'customer' WHERE role = 'admin' RETURNING username").all().map((r) => r.username);
 
   const userById = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   const userByName = (u) => db.prepare('SELECT * FROM users WHERE username = ?').get(normalizeUsername(u));
@@ -104,9 +134,17 @@ export function openAccounts(file) {
       .run(user?.id ?? null, user?.username ?? normalizeUsername(username) ?? '', kind, ip, userAgent ? String(userAgent).slice(0, 300) : null, by);
   const countSince = (where, minutes, ...args) =>
     db.prepare(`SELECT COUNT(*) n FROM activity WHERE ${where} AND at > datetime('now', ?)`).get(...args, `-${minutes} minutes`).n;
+  const markActive = (userId) => db.prepare("INSERT OR IGNORE INTO daily_active (day, user_id) VALUES (date('now'), ?)").run(userId);
+  const admin = () => db.prepare('SELECT * FROM admin WHERE id = 1').get() ?? null;
+  const isAdminName = (name) => {
+    const a = admin();
+    return !!a && typeof name === 'string' && name.trim().toLowerCase() === a.username.toLowerCase();
+  };
+  const clip = (ua) => (ua ? String(ua).slice(0, 300) : null);
 
   return {
     db,
+    formerAdmins,
     userById,
     userByName,
     log,
@@ -121,7 +159,7 @@ export function openAccounts(file) {
       const u = normalizeUsername(username);
       const problem = checkUsername(u) || checkPassword(password);
       if (problem) { const e = new Error(problem); e.status = 400; throw e; }
-      if (userByName(u)) { const e = new Error('That username is taken.'); e.status = 409; throw e; }
+      if (userByName(u) || isAdminName(u)) { const e = new Error('That username is taken.'); e.status = 409; throw e; }
       const hash = await hashPassword(password);
       const id = db.prepare('INSERT INTO users (username, password_hash, role, created_by, must_change_password) VALUES (?, ?, ?, ?, ?)')
         .run(u, hash, role, createdBy, mustChange ? 1 : 0).lastInsertRowid;
@@ -145,8 +183,9 @@ export function openAccounts(file) {
     createSession(user, { ip, userAgent }) {
       const token = crypto.randomBytes(32).toString('base64url');
       db.prepare(`INSERT INTO sessions (token_hash, user_id, expires_at, ip, user_agent) VALUES (?, ?, datetime('now', ?), ?, ?)`)
-        .run(tokenHash(token), user.id, `+${SESSION_DAYS} days`, ip, userAgent ? String(userAgent).slice(0, 300) : null);
+        .run(tokenHash(token), user.id, `+${SESSION_DAYS} days`, ip, clip(userAgent));
       db.prepare("UPDATE users SET last_login_at = datetime('now'), last_seen_at = datetime('now'), login_count = login_count + 1 WHERE id = ?").run(user.id);
+      markActive(user.id);
       return token;
     },
     // The signed-in user for a cookie token, or null. Active sessions are extended (sliding expiry), at most
@@ -161,11 +200,71 @@ export function openAccounts(file) {
       if (s.stale) {
         db.prepare("UPDATE sessions SET last_seen_at = datetime('now'), expires_at = datetime('now', ?) WHERE token_hash = ?").run(`+${SESSION_DAYS} days`, h);
         db.prepare("UPDATE users SET last_seen_at = datetime('now') WHERE id = ?").run(user.id);
+        markActive(user.id);
       }
       return { ...user, session: h, sessionRefreshed: !!s.stale };
     },
     endSession: (hash) => db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash),
     endAllSessions: (userId, exceptHash = null) => db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash IS NOT ?').run(userId, exceptHash).changes,
+    // A customer's signed-in devices. `id` is the row number, so the back office never handles session tokens.
+    sessionsOf: (userId) => db.prepare("SELECT rowid id, created_at, last_seen_at, expires_at, ip, user_agent FROM sessions WHERE user_id = ? AND expires_at > datetime('now') ORDER BY last_seen_at DESC").all(userId),
+    endSessionById: (userId, id) => db.prepare('DELETE FROM sessions WHERE user_id = ? AND rowid = ?').run(userId, id).changes,
+
+    // ---------- the admin ----------
+    admin,
+    isAdminName,
+    // Creates the admin on first start with its username; a later change of the configured name renames it.
+    ensureAdmin(username) {
+      const a = admin();
+      if (!a) db.prepare('INSERT INTO admin (id, username) VALUES (1, ?)').run(username);
+      else if (a.username !== username) db.prepare('UPDATE admin SET username = ? WHERE id = 1').run(username);
+      return admin();
+    },
+    async setAdminPassword(password) {
+      const problem = checkPassword(password);
+      if (problem) { const e = new Error(problem); e.status = 400; throw e; }
+      db.prepare("UPDATE admin SET password_hash = ?, password_set_at = datetime('now') WHERE id = 1").run(await hashPassword(password));
+    },
+    // First sign-in: saves the admin's chosen password, only if none is set yet. False if one already was
+    // (two first sign-ins at once can't both win).
+    async claimAdminPassword(password) {
+      const problem = checkPassword(password);
+      if (problem) { const e = new Error(problem); e.status = 400; throw e; }
+      const hash = await hashPassword(password);
+      return db.prepare("UPDATE admin SET password_hash = ?, password_set_at = datetime('now') WHERE id = 1 AND password_hash IS NULL").run(hash).changes === 1;
+    },
+    // True only for the admin's username and password. Always does the same amount of work.
+    async checkAdminLogin(username, password) {
+      const a = admin();
+      const ok = await verifyPassword(String(password ?? ''), (isAdminName(username) && a.password_hash) || DUMMY_HASH);
+      return ok && isAdminName(username) && !!a.password_hash;
+    },
+    createAdminSession({ ip, userAgent }) {
+      const token = crypto.randomBytes(32).toString('base64url');
+      db.prepare(`INSERT INTO admin_sessions (token_hash, expires_at, ip, user_agent) VALUES (?, datetime('now', ?), ?, ?)`)
+        .run(tokenHash(token), `+${ADMIN_SESSION_HOURS} hours`, ip, clip(userAgent));
+      db.prepare("UPDATE admin SET last_login_at = datetime('now'), login_count = login_count + 1 WHERE id = 1").run();
+      return token;
+    },
+    // The admin for a back-office cookie, or null. Sessions end after ADMIN_SESSION_HOURS without use.
+    adminSession(token) {
+      if (!token) return null;
+      const h = tokenHash(token);
+      const s = db.prepare("SELECT *, last_seen_at < datetime('now', '-5 minutes') stale FROM admin_sessions WHERE token_hash = ? AND expires_at > datetime('now')").get(h);
+      if (!s) return null;
+      if (s.stale) db.prepare("UPDATE admin_sessions SET last_seen_at = datetime('now'), expires_at = datetime('now', ?) WHERE token_hash = ?").run(`+${ADMIN_SESSION_HOURS} hours`, h);
+      return { ...admin(), session: h, sessionRefreshed: !!s.stale };
+    },
+    endAdminSession: (hash) => db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(hash),
+    endOtherAdminSessions: (exceptHash) => db.prepare('DELETE FROM admin_sessions WHERE token_hash IS NOT ?').run(exceptHash).changes,
+    // Back-office events. Failed attempts count towards the admin's own, stricter limit.
+    logAdmin: (kind, { username, ip = null, userAgent = null } = {}) =>
+      db.prepare('INSERT INTO activity (user_id, username, kind, ip, user_agent, by_user) VALUES (NULL, ?, ?, ?, ?, NULL)')
+        .run(String(username ?? admin()?.username ?? '').trim().slice(0, 64), kind, ip, clip(userAgent)),
+    recentAdminFailures: (ip) => ({
+      all: countSince("kind = 'admin_failed'", 15),
+      ip: ip ? countSince("kind = 'admin_failed' AND ip = ?", 15, ip) : 0,
+    }),
 
     getSetting: (key, fallback) => db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value ?? fallback,
     setSetting: (key, value) => db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, String(value)),
@@ -173,6 +272,8 @@ export function openAccounts(file) {
     // Expired sessions and old activity entries are removed once a day.
     prune() {
       db.prepare("DELETE FROM sessions WHERE expires_at <= datetime('now')").run();
+      db.prepare("DELETE FROM admin_sessions WHERE expires_at <= datetime('now')").run();
+      db.prepare("DELETE FROM daily_active WHERE day < date('now', ?)").run(`-${ACTIVITY_RETENTION_DAYS} days`);
       db.prepare("DELETE FROM activity WHERE at < datetime('now', ?)").run(`-${ACTIVITY_RETENTION_DAYS} days`);
     },
   };

@@ -143,11 +143,10 @@ function openPortfolioManager() {
 }
 
 // ---------- router ----------
-const routes = { dashboard: renderDashboard, positions: renderPositions, wallets: renderWallets, prices: renderPrices, guide: renderGuide, admin: renderAdmin };
+const routes = { dashboard: renderDashboard, positions: renderPositions, wallets: renderWallets, prices: renderPrices, guide: renderGuide };
 async function route() {
   if (!me) { if (!leaving) renderSignedOut(); return; }
-  let name = (location.hash.replace('#/', '') || 'dashboard').split('?')[0];
-  if (name === 'admin' && me.role !== 'admin') name = 'dashboard';
+  const name = (location.hash.replace('#/', '') || 'dashboard').split('?')[0];
   $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === name));
   $('#sidebar').classList.remove('open');
   $('#menuBtn').setAttribute('aria-expanded', 'false');
@@ -769,8 +768,8 @@ async function signOut() {
 }
 
 // ---------- signed out: landing page, sign-in and sign-up ----------
-// #/ (or no hash) is the public landing page; #/signin and #/signup are the forms. Any tracker route (#/admin,
-// #/positions…) opened while signed out shows the sign-in form and opens that page after signing in.
+// #/ (or no hash) is the public landing page; #/signin and #/signup are the forms. Any tracker route (#/positions…)
+// opened while signed out shows the sign-in form and opens that page after signing in.
 let signupOpen = true;
 const signedOutRoute = () => (location.hash.replace(/^#\/?/, '') || '').split('?')[0];
 function renderSignedOut() {
@@ -912,13 +911,12 @@ function renderAuth(mode = 'signin') {
   document.body.classList.add('signed-out');
   document.body.classList.remove('landing');
   const signup = mode === 'signup' && signupOpen;
-  const forAdmin = signedOutRoute() === 'admin';
   view.innerHTML = `<div class="auth">
     <a class="auth-brand" href="#/"><img src="/logo.png" alt="" width="44" height="44"><span class="brand-text"><span class="brand-name">BitBlock</span><span class="brand-sub"><b>DeFi Tracker</b></span></span></a>
     <div class="card">
       ${signupOpen ? `<div class="segmented" id="authMode"><button type="button" data-mode="signin" class="${signup ? '' : 'on'}">Sign in</button><button type="button" data-mode="signup" class="${signup ? 'on' : ''}">Create account</button></div>` : ''}
-      <h1>${signup ? 'Create your account' : forAdmin ? 'Sign in to the Admin page' : 'Sign in'}</h1>
-      <p class="intro">${signup ? 'Your own private tracker: only you can see your portfolios and positions.' : forAdmin ? 'Use the owner account. The Admin page opens after you sign in.' : 'Welcome back. Sign in to your tracker.'}</p>
+      <h1>${signup ? 'Create your account' : 'Sign in'}</h1>
+      <p class="intro">${signup ? 'Your own private tracker: only you can see your portfolios and positions.' : 'Welcome back. Sign in to your tracker.'}</p>
       <p class="error hidden" id="authError" role="alert"></p>
       <form class="form" id="authForm">
         <label class="full">Username${signup ? ' <span class="hint">3–32 characters: lowercase letters, digits, . _ -</span>' : ''}
@@ -928,7 +926,7 @@ function renderAuth(mode = 'signin') {
         ${signup ? '<label class="full">Repeat password<input name="password2" type="password" autocomplete="new-password" required></label>' : ''}
         <button class="btn primary block full" type="submit">${signup ? 'Create account' : 'Sign in'}</button>
       </form>
-      <p class="foot">${signup ? 'Your username can’t be changed later.' : 'Forgot your password? Ask the owner to reset it.'}</p>
+      <p class="foot">${signup ? 'Your username can’t be changed later.' : 'Forgot your password? Ask the operator of this service to reset it.'}</p>
     </div>
     <a class="auth-back" href="#/">← Back to the home page</a></div>`;
   // Switching between the two forms keeps the address in step, unless it points at a tracker page to open next.
@@ -962,8 +960,7 @@ function renderAccount() {
   $('#account').classList.remove('hidden');
   $('#accountInitial').textContent = me.username[0];
   $('#accountName').textContent = me.username;
-  $('#accountRole').textContent = me.role === 'admin' ? 'Owner · admin' : 'Signed in';
-  $('#adminNav').classList.toggle('hidden', me.role !== 'admin');
+  $('#accountRole').textContent = 'Signed in';
 }
 
 // Change your password. `forced`: the account has a temporary password from the admin, and nothing else
@@ -972,7 +969,7 @@ function openPasswordForm(forced = false) {
   if (modal.open && modal.dataset.kind === 'password') return;
   if (modal.open) modal.close();
   openModal(`<div class="modal-body"><h2>${forced ? 'Choose your own password' : 'Change password'}</h2>
-      <p>${forced ? 'Your account has a temporary password from the owner. Choose your own to continue.' : 'Your other devices will be signed out.'}</p>
+      <p>${forced ? 'Your account has a one-time password from the operator. Choose your own to continue.' : 'Your other devices will be signed out.'}</p>
       <div class="form">
         <input name="username" value="${esc(me?.username || '')}" autocomplete="username" class="hidden" readonly tabindex="-1">
         <label class="full">${forced ? 'Temporary password' : 'Current password'}<input name="current" type="password" autocomplete="current-password" required></label>
@@ -990,152 +987,6 @@ function openPasswordForm(forced = false) {
     modal.oncancel = (e) => e.preventDefault();
     $('[data-signout]', modal).onclick = signOut;
   }
-}
-
-// ---------- admin: the owner's back office ----------
-// Accounts, sign-in activity and usage counts. Customers' positions and amounts are never shown here.
-const ACTIVITY_LABELS = { signin: 'Signed in', failed: 'Failed sign-in', signup: 'Signed up', signout: 'Signed out', password_changed: 'Changed password',
-  created: 'Account created', password_reset: 'Password reset', disabled: 'Account disabled', enabled: 'Account enabled', signed_out: 'Signed out everywhere', deleted: 'Account deleted' };
-const utc = (s) => (s ? new Date(`${s.replace(' ', 'T')}Z`) : null);
-const when = (s) => utc(s)?.toLocaleString() ?? '';
-function ago(s) {
-  const d = utc(s);
-  if (!d) return '—';
-  const m = Math.round((Date.now() - d) / 60000);
-  if (m < 1) return 'just now';
-  if (m < 60) return `${m} min ago`;
-  const h = Math.round(m / 60);
-  if (h < 24) return `${h} h ago`;
-  const days = Math.round(h / 24);
-  return days < 31 ? `${days} d ago` : d.toLocaleDateString();
-}
-const bytes = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round((n || 0) / 1024))} KB`);
-function device(ua) {
-  if (!ua) return '—';
-  const b = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : /curl|node|python|axios|Go-http/i.test(ua) ? 'Script' : 'Browser';
-  const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'macOS' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '';
-  return os ? `${b} · ${os}` : b;
-}
-let insightBy = 'strategies';
-
-async function renderAdmin() {
-  const d = await api('GET', '/api/admin/overview');
-  const k = d.kpis;
-  view.innerHTML = `<div class="page-head"><div><div class="eyebrow">Owner</div><h1>Admin</h1><p>Accounts, sign-ins and usage. You see how much each customer uses the tracker, never their positions or amounts.</p></div>
-    <div class="actions"><div class="segmented" id="signupSeg" title="Whether anyone can create an account from the sign-in page">
-      <button data-v="open" class="${d.settings.signupOpen ? 'on' : ''}">Sign-ups open</button><button data-v="closed" class="${d.settings.signupOpen ? '' : 'on'}">Invite only</button></div>
-      <button class="btn primary" id="addAccount">+ Add account</button></div></div>
-  <section class="grid kpis">
-    ${kpi('Customers', k.customers, `${k.disabled ? `${k.disabled} disabled · ` : ''}${k.admins} admin account${k.admins === 1 ? '' : 's'}`, true)}
-    ${kpi('Active, last 7 days', k.active7d, `${k.active30d} in the last 30 days`)}
-    ${kpi('New accounts, 30 days', k.new30d, 'sign-ups and accounts you added')}
-    ${kpi('Sign-ins, 30 days', k.signins30d, `<span class="${k.failed24h ? 'neg' : ''}">${k.failed24h} failed in the last 24 h</span>`)}
-    ${kpi('Positions tracked', k.positions, `${k.openPositions} open · ${k.wallets} wallets · ${k.entries} entries`)}
-    ${kpi('Storage', bytes(k.storageBytes), 'all trackers together')}
-  </section>
-  <section class="grid cols-3-2" style="margin-bottom:16px">
-    <div class="card"><div class="card-head"><div><h2>Sign-ins and sign-ups</h2><p>Per day, last 30 days</p></div></div><div class="chart-box sm"><canvas id="cLogins"></canvas></div></div>
-    <div class="card"><div class="card-head"><div><h2>What customers track</h2><p>Ranked by how many accounts use it</p></div>
-      <div class="segmented" id="insightSeg">${[['strategies', 'Strategies'], ['chains', 'Chains'], ['protocols', 'Protocols'], ['currencies', 'Currencies']].map(([v, l]) => `<button data-v="${v}" class="${insightBy === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
-      <div class="table-wrap" id="insightTable">${insightTable(d.insights[insightBy])}</div></div>
-  </section>
-  <section class="card" style="margin-bottom:16px"><div class="card-head"><div><h2>Accounts</h2><p>${d.customers.length} account(s). Passwords are never shown or stored readably; a reset gives the customer a one-time password.</p></div></div>
-    <div class="table-wrap">${accountsTable(d.customers)}</div></section>
-  <section class="card"><div class="card-head"><div><h2>Recent activity</h2><p>Sign-ins and account changes, newest first. Kept for ${d.activityRetentionDays} days.</p></div></div>
-    <div class="table-wrap">${activityTable(d.activity)}</div></section>`;
-
-  const [c1, c2, , , , , , c8] = seriesColors();
-  const base = baseOptions();
-  chart($('#cLogins'), { type: 'bar', data: { labels: d.daily.map((x) => x.date.slice(5)), datasets: [
-    { label: 'Sign-ins', data: d.daily.map((x) => x.signin), backgroundColor: c2, borderRadius: 3 },
-    { label: 'Sign-ups', data: d.daily.map((x) => x.signup), backgroundColor: c1, borderRadius: 3 },
-    { label: 'Failed', data: d.daily.map((x) => x.failed), backgroundColor: c8, borderRadius: 3 },
-  ] }, options: baseOptions({ scales: { x: base.scales.x, y: { ...base.scales.y, ticks: { color: cssVar('--muted'), precision: 0, callback: (v) => v } } } }) });
-
-  $$('#signupSeg button').forEach((b) => (b.onclick = guard(async () => {
-    await api('PUT', '/api/admin/settings', { signupOpen: b.dataset.v === 'open' });
-    toast(b.dataset.v === 'open' ? 'Anyone can now create an account' : 'Only you can add accounts now');
-    rerender();
-  })));
-  $$('#insightSeg button').forEach((b) => (b.onclick = () => {
-    insightBy = b.dataset.v;
-    $$('#insightSeg button').forEach((x) => x.classList.toggle('on', x === b));
-    $('#insightTable').innerHTML = insightTable(d.insights[insightBy]);
-  }));
-  $('#addAccount').onclick = () => openModal(`<div class="modal-body"><h2>Add account</h2><p>You get a one-time password to send them; they choose their own when they first sign in.</p><div class="form">
-      <label class="full">Username <span class="hint">3–32 characters: lowercase letters, digits, . _ -</span><input name="username" required maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
-      <label class="full">Role<select name="role"><option value="customer">Customer: their own tracker</option><option value="admin">Admin: their own tracker and this back office</option></select></label></div></div>
-    <div class="modal-foot"><button class="btn" data-cancel>Cancel</button><button class="btn primary" type="submit">Create account</button></div>`,
-  async (f) => {
-    const r = await api('POST', '/api/admin/customers', { username: f.username, role: f.role });
-    setTimeout(() => showTempPassword(r.user.username, r.temporaryPassword, `Account “${r.user.username}” is ready.`));
-  });
-  for (const c of d.customers) bindAccountRow(c);
-}
-
-function insightTable(rows) {
-  if (!rows.length) return '<div class="empty"><p>Nothing tracked yet.</p></div>';
-  return `<table><thead><tr><th>Name</th><th class="num">Accounts</th><th class="num">Positions</th></tr></thead><tbody>
-    ${rows.map((r) => `<tr><td>${esc(r.name)}</td><td class="num">${r.customers}</td><td class="num">${r.positions}</td></tr>`).join('')}</tbody></table>`;
-}
-
-function accountsTable(list) {
-  return `<table class="admin-table"><thead><tr><th>Account</th><th>Last sign-in</th><th>Last active</th><th class="num">Sign-ins</th><th class="num">Portfolios</th><th class="num">Positions</th><th class="num">Wallets</th><th class="num">Entries</th><th class="num">Data</th><th></th></tr></thead><tbody>
-  ${list.map((c) => {
-    const self = c.id === me.id;
-    const u = c.usage;
-    const tags = [c.role === 'admin' ? '<span class="tag accent">admin</span>' : '', self ? '<span class="tag">you</span>' : '',
-      c.status === 'disabled' ? '<span class="tag bad">disabled</span>' : '', c.mustChangePassword ? '<span class="tag warn">temporary password</span>' : ''].filter(Boolean).join(' ');
-    const origin = c.createdBy === 'signup' ? 'signed up' : c.createdBy === 'admin' ? 'added by admin' : 'owner account';
-    return `<tr data-id="${c.id}"><td class="wrap"><strong>${esc(c.username)}</strong> ${tags}<span class="sub">Joined ${esc(utc(c.createdAt)?.toLocaleDateString() ?? '')} · ${origin}</span></td>
-      <td title="${esc(when(c.lastLoginAt))}">${ago(c.lastLoginAt)}<span class="sub" title="${esc(c.lastUserAgent || '')}">${esc(c.lastIp || '')}${c.lastUserAgent ? ` · ${esc(device(c.lastUserAgent))}` : ''}</span></td>
-      <td title="${esc(when(c.lastSeenAt))}">${ago(c.lastSeenAt)}<span class="sub">${c.activeSessions} active session${c.activeSessions === 1 ? '' : 's'}</span></td>
-      <td class="num">${c.logins}${c.failedLogins30d ? `<span class="sub neg">${c.failedLogins30d} failed (30 d)</span>` : ''}</td>
-      <td class="num">${u?.portfolios ?? '—'}</td>
-      <td class="num">${u ? `${u.positions}<span class="sub">${u.open} open · ${u.closed} closed</span>` : '—'}</td>
-      <td class="num">${u?.wallets ?? '—'}</td>
-      <td class="num">${u?.entries ?? '—'}</td>
-      <td class="num">${u ? bytes(u.sizeBytes) : '—'}</td>
-      <td><div class="row-actions">${self ? '<span class="muted" style="font-size:12px">Use the sidebar to change your password</span>' : `<button class="btn sm" data-act="reset">Reset password</button>
-        <button class="btn sm" data-act="signout" ${c.activeSessions ? '' : 'disabled'}>Sign out</button>
-        <button class="btn sm" data-act="${c.status === 'disabled' ? 'enable' : 'disable'}">${c.status === 'disabled' ? 'Enable' : 'Disable'}</button>
-        <button class="btn sm danger" data-act="delete">Delete</button>`}</div></td></tr>`;
-  }).join('')}</tbody></table>`;
-}
-
-function activityTable(rows) {
-  if (!rows.length) return '<div class="empty"><p>No activity yet.</p></div>';
-  return `<table class="admin-table"><thead><tr><th>When</th><th>Account</th><th>Event</th><th>IP address</th><th>Device</th></tr></thead><tbody>
-    ${rows.map((r) => `<tr><td title="${esc(when(r.at))}">${ago(r.at)}</td><td>${esc(r.username)}</td>
-      <td><span class="${r.kind === 'failed' ? 'neg' : ''}">${esc(ACTIVITY_LABELS[r.kind] || r.kind)}</span>${r.by_user ? `<span class="sub">by ${esc(r.by_user)}</span>` : ''}</td>
-      <td>${esc(r.ip || '—')}</td><td title="${esc(r.user_agent || '')}">${esc(device(r.user_agent))}</td></tr>`).join('')}</tbody></table>`;
-}
-
-function bindAccountRow(c) {
-  const row = $(`tr[data-id="${c.id}"]`);
-  const act = (name, fn) => { const b = $(`[data-act="${name}"]`, row); if (b) b.onclick = guard(fn); };
-  const url = `/api/admin/customers/${c.id}`;
-  act('reset', () => confirmModal('Reset password?', `${c.username} gets a new one-time password and is signed out everywhere. Their tracker isn’t changed.`, 'Reset password', async () => {
-    const r = await api('POST', `${url}/reset-password`);
-    setTimeout(() => showTempPassword(c.username, r.temporaryPassword, `New one-time password for “${c.username}”.`));
-  }));
-  act('signout', async () => { const r = await api('POST', `${url}/sign-out`); toast(`Signed ${c.username} out of ${r.sessions} session(s)`); rerender(); });
-  act('disable', () => confirmModal('Disable account?', `${c.username} is signed out and can’t sign in until you enable the account again. Their data is kept.`, 'Disable', async () => { await api('POST', `${url}/disable`); toast('Account disabled'); rerender(); }));
-  act('enable', async () => { await api('POST', `${url}/enable`); toast('Account enabled'); rerender(); });
-  act('delete', () => openModal(`<div class="modal-body"><h2>Delete “${esc(c.username)}”?</h2>
-      <p>This deletes the account and its whole tracker${c.usage ? ` (${c.usage.portfolios} portfolio(s), ${c.usage.positions} position(s))` : ''}. It can’t be undone. Ask them to download a backup first if they might want their data.</p>
-      <div class="form"><label class="full">Type the username to confirm<input name="confirm" autocomplete="off" autocapitalize="none" spellcheck="false" required></label></div></div>
-    <div class="modal-foot"><button class="btn" data-cancel>Cancel</button><button class="btn primary danger-fill" type="submit">Delete for good</button></div>`,
-  async (f) => { await api('DELETE', url, { confirm: f.confirm.trim() }); toast(`Deleted ${c.username}`); rerender(); }));
-}
-
-function showTempPassword(username, password, intro) {
-  openModal(`<div class="modal-body"><h2>One-time password</h2><p>${esc(intro)}</p>
-      <div class="secret"><code>${esc(password)}</code><button type="button" class="btn sm" data-copy>Copy</button></div>
-      <p class="muted" style="margin:12px 0 0;font-size:12px">Shown only now. Send it to ${esc(username)} privately. At their next sign-in (username “${esc(username)}”) they must choose their own password.</p></div>
-    <div class="modal-foot"><button class="btn primary" type="submit">Done</button></div>`,
-  async () => rerender());
-  $('[data-copy]', modal).onclick = guard(async () => { await navigator.clipboard.writeText(password); toast('Copied'); });
 }
 
 // ---------- boot ----------

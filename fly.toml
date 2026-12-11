@@ -9,7 +9,8 @@ primary_region = "fra"          # Frankfurt; other EU regions: ams, cdg, lhr, ar
 [env]
   DATA_DIR = "/data"
   PRICE_REFRESH_HOURS = "12"
-  # ADMIN_USERNAME and ADMIN_PASSWORD are secrets: fly secrets set ADMIN_USERNAME=... ADMIN_PASSWORD=...
+  # The admin chooses its password at the first sign-in in the back office; its address is in `fly logs`.
+  # Optional: fly secrets set ADMIN_PATH=... for an address of your own choosing.
 
 [mounts]
   source = "data"

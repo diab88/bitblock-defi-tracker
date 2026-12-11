@@ -53,17 +53,23 @@ The repo includes [`fly.toml`](../fly.toml). Run these from the project folder.
    ```bash
    fly volumes create data --region fra --size 1
    ```
-4. Set the owner account. Choose your own password (10+ characters). It's stored as an encrypted Fly secret:
+4. Optional: choose the back office's address yourself (otherwise a random one is made). 8–64 letters, digits,
+   `-` or `_`; avoid anything guessable such as `admin`:
    ```bash
-   fly secrets set ADMIN_USERNAME=yourname ADMIN_PASSWORD='choose-a-strong-password'
+   fly secrets set ADMIN_PATH=your-own-hard-to-guess-path
    ```
 5. Deploy (one machine, attached to the one disk):
    ```bash
    fly deploy --ha=false
    ```
-6. Open `https://your-app-name.fly.dev/admin`, sign in as the owner, and change the password (lock icon at the
-   bottom of the sidebar). Customers start at `https://your-app-name.fly.dev`, the public landing page. After that the `ADMIN_PASSWORD` secret is no longer used. You can remove it with
-   `fly secrets unset ADMIN_PASSWORD`.
+6. Find the back office's address in the log, the line `Back office (keep this address private): …`:
+   ```bash
+   fly logs --no-tail
+   ```
+   The log shows the machine's own address (`http://localhost:8080/…`): open the same path on
+   `https://your-app-name.fly.dev/…`. Enter the admin username `Diablo_Defi` and choose your password: it is saved,
+   and from then on asked for. Do this right after the first deploy. Customers start at
+   `https://your-app-name.fly.dev`, the public landing page.
 
 ### Your own domain
 
@@ -78,8 +84,10 @@ fly certs check tracker.example.com
 
 ### Moving your current data over
 
-On your local tracker, open **Guide → Download a JSON backup**. On the hosted app, sign in as the owner and use
-**Guide → Restore from backup…** with that file. It fills the owner's tracker only.
+On your local tracker, open **Guide → Download a JSON backup**. On the hosted app, create a customer account for
+yourself (on the sign-in page, or in the back office under **Customers → Add customer**), sign in with it and use
+**Guide → Restore from backup…** with that file. It fills that account's tracker only. The admin account has no
+tracker.
 
 ### Updates, logs and backups
 
@@ -114,9 +122,9 @@ jobs:
 
 ## Before inviting customers
 
-- In **Admin**, decide between *Sign-ups open* (anyone with the link can create an account) and *Invite only*
+- In the back office, under **Settings**, decide between *Sign-ups open* (anyone with the link can create an account) and *Invite only*
   (you add each account and send them a one-time password).
 - **The tracker shows money figures but gives no financial advice.** If you charge for it, add terms of service
   and a privacy notice. The activity log keeps IP addresses for 90 days.
 - **Password resets go through you:** the app sends no email. A customer who forgets their password asks you,
-  and you use *Reset password* on the Admin page.
+  and you use *Reset password* in the back office (**Customers**, then the customer).

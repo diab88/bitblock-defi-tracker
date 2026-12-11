@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,10 +7,10 @@ import { CHAINS, STRATEGIES } from './db.js';
 import { computePosition, summarizeByCurrency, portfolioSeries, positionSeries } from './calc.js';
 import { fetchCoingeckoPrices } from './prices.js';
 import { HttpError, wrap, text } from './http.js';
-import { openAccounts, normalizeUsername } from './accounts.js';
+import { openAccounts } from './accounts.js';
 import { createTenants, db, runAs } from './tenants.js';
 import { authRoutes, sameOriginOnly } from './auth.js';
-import { adminRoutes } from './admin.js';
+import { backofficeRoutes } from './backoffice.js';
 
 // A multi-customer tracker: each customer signs in with a username and password and gets their own tracker,
 // stored in its own database file (see tenants.js). Every position, value, withdrawal, reward and fee is
@@ -19,32 +20,49 @@ const PORT = Number(process.env.PORT || 8080);
 // AUTO_SYNC_HOURS is the older name for this setting, from when the background job also synced wallets.
 const PRICE_REFRESH_HOURS = Number(process.env.PRICE_REFRESH_HOURS ?? process.env.AUTO_SYNC_HOURS ?? 12);
 const DATA_DIR = process.env.DATA_DIR || path.join(root, 'data');
-// The single-user database from before accounts existed; it becomes the owner's tracker (see setup below).
+// The single-user database from before accounts existed. The admin moves it into a customer account from the
+// back office; the file itself is never changed.
 const LEGACY_DB = process.env.DB_PATH || path.join(DATA_DIR, 'tracker.db');
 const accounts = openAccounts(path.join(DATA_DIR, 'accounts.db'));
 const tenants = createTenants(path.join(DATA_DIR, 'tenants'));
 
-// ---------- owner account ----------
-// The first admin (the owner) comes from ADMIN_USERNAME / ADMIN_PASSWORD on first start. If a tracker from the
-// single-user version exists, it is copied into the owner's account so nothing is lost; the original file is
-// left as it was. Once the account exists these settings are ignored, so the password can be changed in the app.
-const ownerName = normalizeUsername(process.env.ADMIN_USERNAME);
-if (ownerName && !accounts.userByName(ownerName)) {
-  if (!process.env.ADMIN_PASSWORD) console.warn(`ADMIN_USERNAME is set but ADMIN_PASSWORD isn't: the account "${ownerName}" was not created.`);
-  else {
-    try {
-      const owner = await accounts.createUser({ username: ownerName, password: process.env.ADMIN_PASSWORD, role: 'admin', createdBy: 'setup' });
-      accounts.log('created', { user: owner, by: 'setup' });
-      if (fs.existsSync(LEGACY_DB) && !tenants.exists(owner.id)) {
-        tenants.adopt(owner.id, LEGACY_DB);
-        console.log(`Your existing tracker (${LEGACY_DB}) was copied into the account "${ownerName}". The original file is unchanged.`);
-      }
-      console.log(`Admin account "${ownerName}" created.`);
-    } catch (e) { console.error(`Could not create the admin account "${ownerName}": ${e.message}`); process.exit(1); }
-  }
+// ---------- the admin and the back office ----------
+// There is one admin, named by ADMIN_USERNAME (default Diablo_Defi). It has no tracker: it only manages customer
+// accounts, in the back office. It chooses its password at its first sign-in there; nobody can add another admin.
+const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'Diablo_Defi').trim();
+if (!/^[A-Za-z0-9][A-Za-z0-9._-]{2,31}$/.test(ADMIN_USERNAME)) {
+  console.error(`ADMIN_USERNAME "${ADMIN_USERNAME}" is not valid: 3–32 letters, digits, dot, dash or underscore.`);
+  process.exit(1);
 }
-if (!accounts.db.prepare("SELECT 1 FROM users WHERE role = 'admin'").get()) {
-  console.warn('No admin account yet. Set ADMIN_USERNAME and ADMIN_PASSWORD (10+ characters) and restart to create it.');
+const adminAccount = accounts.ensureAdmin(ADMIN_USERNAME);
+if (accounts.userByName(ADMIN_USERNAME)) console.warn(`A customer account is also called "${ADMIN_USERNAME.toLowerCase()}". It stays a customer; the admin signs in only in the back office.`);
+for (const name of accounts.formerAdmins) console.log(`"${name}" was an admin before the back office had its own account; it is now a customer and keeps its tracker.`);
+
+// The back office's address is hard to guess: ADMIN_PATH if set, otherwise a random one made on first start and
+// kept in accounts.db, so it stays the same across restarts and deploys.
+const RESERVED_PATHS = new Set(['api', 'vendor', 'healthz', 'signin', 'signup', 'login', 'admin']);
+function backofficePath() {
+  const fromEnv = (process.env.ADMIN_PATH || '').replace(/^\/+|\/+$/g, '');
+  if (fromEnv) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/.test(fromEnv) || RESERVED_PATHS.has(fromEnv.toLowerCase())) {
+      console.error(`ADMIN_PATH "${fromEnv}" is not valid: 8–64 letters, digits, dash or underscore, and not a name the app uses.`);
+      process.exit(1);
+    }
+    return fromEnv;
+  }
+  let p = accounts.getSetting('admin_path', null);
+  if (!p) {
+    p = `bo-${crypto.randomBytes(8).toString('hex')}`; // 64 random bits: not guessable, and still a password behind it
+    accounts.setSetting('admin_path', p);
+  }
+  return p;
+}
+const ADMIN_PATH = backofficePath();
+
+// A tracker copied into an admin's account by version 3.0 counts as already moved.
+if (!accounts.getSetting('legacy_adopted', null) && fs.existsSync(LEGACY_DB)) {
+  const prior = accounts.db.prepare("SELECT id, username FROM users WHERE created_by = 'setup' ORDER BY id LIMIT 1").get();
+  if (prior && tenants.exists(prior.id)) accounts.setSetting('legacy_adopted', JSON.stringify({ username: prior.username, at: null }));
 }
 accounts.prune();
 setInterval(() => accounts.prune(), 86_400_000).unref();
@@ -69,11 +87,12 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: '5mb' }));
 
 app.get('/healthz', (_req, res) => res.json({ ok: true }));
-// Short links to pages of the app, e.g. https://tracker.example.com/admin. Signed-out visitors see the sign-in
-// form first and land on the page after signing in.
-for (const [from, to] of [['/admin', 'admin'], ['/signin', 'signin'], ['/login', 'signin'], ['/signup', 'signup']]) {
+// Short links to the sign-in and sign-up forms, e.g. https://tracker.example.com/signup.
+for (const [from, to] of [['/signin', 'signin'], ['/login', 'signin'], ['/signup', 'signup']]) {
   app.get(from, (_req, res) => res.redirect(302, `/#/${to}`));
 }
+// The back office, on its hidden address, with its own sign-in (see backoffice.js).
+backofficeRoutes(app, { accounts, tenants, adminPath: ADMIN_PATH, legacyDb: LEGACY_DB, staticDir: path.join(root, 'backoffice') });
 
 // The page's own files must be re-checked on every load: a cached app.js from before an update would talk to
 // the new server with old expectations. ("no-cache" = revalidate via ETag, so unchanged files cost a 304.)
@@ -82,8 +101,7 @@ app.use(express.static(path.join(root, 'public'), { setHeaders: (res) => res.set
 app.use('/vendor/chart.js', express.static(path.join(root, 'node_modules/chart.js/dist')));
 
 app.use('/api', sameOriginOnly);
-authRoutes(app, { accounts, tenants });   // /api/auth/*, then: every other /api route needs a signed-in user
-adminRoutes(app, { accounts, tenants });  // /api/admin/* (admins only)
+authRoutes(app, { accounts, tenants });   // /api/auth/*, then: every other /api route needs a signed-in customer
 
 // Everything below runs against the signed-in customer's own database.
 app.use('/api', (req, _res, next) => runAs(tenants.get(req.user.id), next));
@@ -581,5 +599,8 @@ app.use((err, _req, res, _next) => {
 
 app.listen(PORT, () => {
   const users = accounts.db.prepare('SELECT COUNT(*) n FROM users').get().n;
-  console.log(`BitBlock DeFi Tracker is running: open http://localhost:${process.env.PUBLIC_PORT || PORT} (${users} account(s); price refresh: ${PRICE_REFRESH_HOURS ? `every ${PRICE_REFRESH_HOURS}h` : 'off'})`);
+  const site = `http://localhost:${process.env.PUBLIC_PORT || PORT}`;
+  console.log(`BitBlock DeFi Tracker is running: open ${site} (${users} customer account(s); price refresh: ${PRICE_REFRESH_HOURS ? `every ${PRICE_REFRESH_HOURS}h` : 'off'})`);
+  console.log(`Back office (keep this address private): ${site}/${ADMIN_PATH}/`);
+  if (!accounts.admin().password_hash) console.log(`First sign-in to the back office: enter the username "${adminAccount.username}" and choose your password there.`);
 });

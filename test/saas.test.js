@@ -1,17 +1,14 @@
-// Accounts, sign-in, per-customer isolation and the owner's back office, end to end over HTTP.
+// Customer accounts, sign-in, per-customer isolation and the admin's back office, end to end over HTTP.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { startServer, client } from './helpers.js';
+import { startServer, client, adminClient, ADMIN, BACK_OFFICE } from './helpers.js';
 
-const OWNER = { username: 'owner', password: 'owner-test-password' };
-let srv, owner, anon;
+let srv, anon, admin;
 before(async () => {
-  srv = await startServer({ env: { ADMIN_USERNAME: OWNER.username, ADMIN_PASSWORD: OWNER.password } });
-  owner = client(srv.base);
+  srv = await startServer();
   anon = client(srv.base);
-  await owner.ok('POST', '/api/auth/login', OWNER);
 });
 after(() => srv?.stop());
 
@@ -25,7 +22,7 @@ const position = { strategy: 'Staking', protocol: 'SecretProtocol', chain: 'Base
 test('without signing in, the page loads but no data does', async () => {
   assert.equal((await fetch(`${srv.base}/`)).status, 200);
   assert.equal((await fetch(`${srv.base}/healthz`)).status, 200);
-  for (const u of ['/api/positions', '/api/dashboard', '/api/wallets', '/api/prices', '/api/export', '/api/meta', '/api/admin/overview']) {
+  for (const u of ['/api/positions', '/api/dashboard', '/api/wallets', '/api/prices', '/api/export', '/api/meta']) {
     const r = await anon.call('GET', u);
     assert.equal(r.status, 401, u);
     assert.equal(r.data.code, 'signed_out');
@@ -44,12 +41,12 @@ test('sign-up checks the username and password', async () => {
 });
 
 test('the session cookie is HttpOnly and SameSite, and the password is not stored readably', async () => {
-  const r = await client(srv.base).call('POST', '/api/auth/login', OWNER);
+  const r = await client(srv.base).call('POST', '/api/auth/signup', { username: 'dora', password: 'dora-password-1' });
   assert.match(r.setCookie, /HttpOnly/i);
   assert.match(r.setCookie, /SameSite=Lax/i);
   const file = path.join(srv.dir, 'accounts.db');
   const raw = Buffer.concat([file, `${file}-wal`].filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f)));
-  assert.ok(!raw.includes(Buffer.from(OWNER.password)));
+  assert.ok(!raw.includes(Buffer.from('dora-password-1')));
   assert.ok(raw.includes(Buffer.from('scrypt$')));
 });
 
@@ -138,47 +135,133 @@ test('security headers are set on every response', async () => {
   assert.equal(r.headers.get('x-powered-by'), null);
 });
 
-test('short links open the Admin page and the sign-in and sign-up forms', async () => {
-  for (const [from, to] of [['/admin', '/#/admin'], ['/signin', '/#/signin'], ['/login', '/#/signin'], ['/signup', '/#/signup']]) {
+test('short links open the sign-in and sign-up forms; there is no /admin', async () => {
+  for (const [from, to] of [['/signin', '/#/signin'], ['/login', '/#/signin'], ['/signup', '/#/signup']]) {
     const r = await fetch(`${srv.base}${from}`, { redirect: 'manual' });
     assert.equal(r.status, 302, from);
     assert.equal(r.headers.get('location'), to, from);
   }
   const home = await fetch(`${srv.base}/`).then((r) => r.text());
   assert.match(home, /<meta name="description"/);
+  assert.ok(!home.includes(BACK_OFFICE) && !(await fetch(`${srv.base}/app.js`).then((r) => r.text())).includes(BACK_OFFICE), 'no link to the back office');
+  for (const u of ['/admin', '/admin/', '/api/admin/overview']) assert.equal((await fetch(`${srv.base}${u}`, { redirect: 'manual' })).status, u.startsWith('/api') ? 401 : 404, u);
 });
 
-test('customers cannot open the back office', async () => {
+// ---------- the back office ----------
+const office = (u) => `${srv.base}/${BACK_OFFICE}${u}`;
+
+test('the back office has its own address; the admin chooses the password at the first sign-in', async () => {
+  const page = await fetch(office('/'));
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /Back office/);
+  assert.match(page.headers.get('x-robots-tag'), /noindex/);
+  assert.equal((await fetch(office(''), { redirect: 'manual' })).status, 301);
+
+  const c = client(srv.base, `/${BACK_OFFICE}/api`);
+  assert.deepEqual(await c.ok('GET', '/session'), { admin: null });
+  assert.equal((await c.ok('POST', '/start', { username: 'Diablo_Defi' })).next, 'choose-password');
+  assert.equal((await c.ok('POST', '/start', { username: 'diablo_defi' })).next, 'choose-password'); // any capitals
+  assert.equal((await c.ok('POST', '/start', { username: 'alice' })).next, 'password');            // reveals nothing else
+  assert.equal((await c.call('GET', '/overview')).status, 401);
+  assert.equal((await c.call('POST', '/setup', { username: 'someone', password: 'long-enough-pw' })).status, 400);
+  assert.equal((await c.call('POST', '/setup', { username: 'Diablo_Defi', password: 'short' })).status, 400);
+
+  const r = await c.call('POST', '/setup', { username: 'Diablo_Defi', password: ADMIN.password });
+  assert.equal(r.status, 201);
+  assert.match(r.setCookie, /^bb_admin=/);
+  assert.match(r.setCookie, new RegExp(`Path=/${BACK_OFFICE}`));
+  assert.match(r.setCookie, /HttpOnly/i);
+  assert.match(r.setCookie, /SameSite=Strict/i);
+  assert.equal((await c.ok('GET', '/session')).admin.username, 'Diablo_Defi');
+
+  // The password is saved: nobody can choose it again, and from now on it is asked for.
+  assert.equal((await client(srv.base, `/${BACK_OFFICE}/api`).call('POST', '/setup', { username: 'Diablo_Defi', password: 'another-password' })).status, 409);
+  assert.equal((await c.ok('POST', '/start', { username: 'Diablo_Defi' })).next, 'password');
+  const again = client(srv.base, `/${BACK_OFFICE}/api`);
+  assert.equal((await again.call('POST', '/login', { username: 'Diablo_Defi', password: 'another-password' })).status, 401);
+  await again.ok('POST', '/login', { username: 'DIABLO_DEFI', password: ADMIN.password });
+  admin = c;
+});
+
+test('only the admin signs in to the back office, and only there; there is no second admin', async () => {
+  // A customer can't sign in to the back office, and their cookie doesn't open it.
   const alice = client(srv.base);
   await alice.ok('POST', '/api/auth/login', { username: 'alice', password: 'alice-password-1' });
-  for (const [m, u] of [['GET', '/api/admin/overview'], ['POST', '/api/admin/customers'], ['PUT', '/api/admin/settings'], ['POST', '/api/admin/customers/1/disable']]) {
-    assert.equal((await alice.call(m, u, m === 'GET' ? null : {})).status, 403, `${m} ${u}`);
-  }
+  assert.equal((await client(srv.base, `/${BACK_OFFICE}/api`).call('POST', '/login', { username: 'alice', password: 'alice-password-1' })).status, 401);
+  assert.equal((await fetch(office('/api/overview'), { headers: { cookie: alice.cookie } })).status, 401);
+  assert.equal((await alice.call('GET', '/api/admin/overview')).status, 404);
+  // The admin can't sign in on the customer pages, has no tracker, and its name can't be taken by a customer.
+  assert.equal((await client(srv.base).call('POST', '/api/auth/login', ADMIN)).status, 401);
+  assert.equal((await fetch(`${srv.base}/api/positions`, { headers: { cookie: `bb_admin=${admin.jar.bb_admin}` } })).status, 401);
+  assert.equal((await client(srv.base).call('POST', '/api/auth/signup', { username: 'diablo_defi', password: 'customer-password' })).status, 409);
+  // Accounts added in the back office are always customers.
+  const { username, temporaryPassword } = await admin.ok('POST', '/customers', { username: 'ivan', role: 'admin' });
+  assert.equal(username, 'ivan');
+  assert.equal((await client(srv.base, `/${BACK_OFFICE}/api`).call('POST', '/login', { username: 'ivan', password: temporaryPassword })).status, 401);
 });
 
-test('the back office shows accounts, sign-ins and usage counts, not customers\' entries or amounts', async () => {
-  const d = await owner.ok('GET', '/api/admin/overview');
+test('the back office shows customers, sign-ins, devices and usage counts, never amounts', async () => {
+  const d = await admin.ok('GET', '/overview');
+  assert.equal(d.admin.username, 'Diablo_Defi');
   const alice = d.customers.find((c) => c.username === 'alice');
-  assert.equal(alice.role, 'customer');
   assert.equal(alice.status, 'active');
-  assert.ok(alice.logins >= 2);
+  assert.ok(alice.logins >= 2 && alice.logins30d >= 2);
   assert.ok(alice.failedLogins30d >= 1);
+  assert.ok(alice.daysActive30d >= 1);
   assert.ok(alice.lastIp);
+  assert.ok(alice.lastDevice);
   assert.equal(alice.usage.positions, 1);
   assert.equal(alice.usage.portfolios, 2);
+  assert.equal(alice.usage.added30d, 1);
   assert.ok(alice.usage.sizeBytes > 0);
-  assert.ok(!('password_hash' in alice) && !JSON.stringify(d).includes('scrypt$'));
+  assert.ok(!d.customers.some((c) => c.username.toLowerCase() === 'diablo_defi'), 'the admin is not a customer');
+  assert.ok(!JSON.stringify(d).includes('scrypt$') && !JSON.stringify(d).includes('password_hash'));
   assert.ok(!JSON.stringify(d).includes('5000') && !JSON.stringify(d).includes('5100'), 'no amounts');
-  assert.equal(d.kpis.customers, d.customers.filter((c) => c.role === 'customer').length);
+  assert.equal(d.kpis.customers, d.customers.length);
+  assert.ok(d.kpis.activeToday >= 3);
   assert.ok(d.kpis.failed24h >= 9);
-  assert.ok(d.insights.strategies.some((s) => s.name === 'Staking'));
-  assert.ok(d.activity.some((e) => e.kind === 'signup' && e.username === 'alice'));
+  assert.ok(d.kpis.devices >= 3);
   assert.equal(d.daily.length, 30);
+  assert.ok(d.daily.at(-1).active >= 3);
+  assert.equal(d.hours.length, 24);
+  assert.ok(d.devices.types.length && d.devices.browsers.length && d.devices.systems.length);
+  assert.ok(d.adoption.withPositions >= 1);
+  assert.ok(d.insights.strategies.some((s) => s.name === 'Staking'));
+  assert.ok(d.attention.some((x) => x.username === 'ivan' && x.kind === 'temporary'));
+  assert.ok(d.activity.some((e) => e.kind === 'signup' && e.username === 'alice'));
+  assert.ok(d.activity.some((e) => e.kind === 'admin_password_set') && d.activity.some((e) => e.kind === 'admin_signin'));
+  assert.deepEqual(d.legacy, { available: false, adopted: null });
+  assert.equal((await admin.call('POST', '/legacy/adopt', { username: 'nobody' })).status, 409);
+
+  const csv = await fetch(office('/api/customers.csv'), { headers: { cookie: `bb_admin=${admin.jar.bb_admin}` } });
+  assert.match(csv.headers.get('content-type'), /text\/csv/);
+  const lines = (await csv.text()).split('\n');
+  assert.match(lines[0], /^Username,Status,Created/);
+  assert.ok(lines.some((l) => l.startsWith('alice,active,')));
 });
 
-test('the owner adds an account; it starts with a one-time password that must be replaced', async () => {
-  const { user, temporaryPassword } = await owner.ok('POST', '/api/admin/customers', { username: 'frank' });
-  assert.equal(user.mustChangePassword, true);
+test('one customer in detail: their devices, which can be signed out one at a time', async () => {
+  const id = (await admin.ok('GET', '/overview')).customers.find((c) => c.username === 'bob').id;
+  const laptop = client(srv.base);
+  await laptop.ok('POST', '/api/auth/login', { username: 'bob', password: 'bob-password-1' }, null, { 'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15' });
+  const phone = client(srv.base);
+  await phone.ok('POST', '/api/auth/login', { username: 'bob', password: 'bob-password-1' }, null, { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1' });
+  const d = await admin.ok('GET', `/customers/${id}`);
+  assert.equal(d.customer.username, 'bob');
+  assert.ok(d.sessions.some((s) => s.device === 'Safari · iOS · Mobile'));
+  assert.ok(d.sessions.some((s) => s.device === 'Safari · macOS · Desktop'));
+  assert.ok(d.activity.some((e) => e.kind === 'signin'));
+  const phoneSession = d.sessions.find((s) => s.device.includes('iOS'));
+  await admin.ok('POST', `/customers/${id}/sessions/${phoneSession.id}/end`);
+  assert.equal((await phone.call('GET', '/api/positions')).status, 401);
+  assert.equal((await laptop.call('GET', '/api/positions')).status, 200);
+  assert.equal((await admin.call('POST', `/customers/${id}/sessions/${phoneSession.id}/end`)).status, 404);
+  assert.equal((await admin.call('GET', '/customers/99999')).status, 404);
+});
+
+test('the admin adds a customer; it starts with a one-time password that must be replaced', async () => {
+  const { username, temporaryPassword } = await admin.ok('POST', '/customers', { username: 'frank' });
+  assert.equal(username, 'frank');
   const frank = client(srv.base);
   await frank.ok('POST', '/api/auth/login', { username: 'frank', password: temporaryPassword });
   const blocked = await frank.call('GET', '/api/positions');
@@ -186,57 +269,86 @@ test('the owner adds an account; it starts with a one-time password that must be
   assert.equal(blocked.data.code, 'must_change_password');
   await frank.ok('POST', '/api/auth/password', { current: temporaryPassword, next: 'frank-own-password' });
   assert.deepEqual(await frank.ok('GET', '/api/positions'), []);
-  assert.equal((await owner.call('POST', '/api/admin/customers', { username: 'frank' })).status, 409);
+  assert.equal((await admin.call('POST', '/customers', { username: 'frank' })).status, 409);
 });
 
-test('the owner resets a password, signs a customer out, disables and enables an account', async () => {
-  const id = (await owner.ok('GET', '/api/admin/overview')).customers.find((c) => c.username === 'alice').id;
+test('the admin resets a password, signs a customer out, disables and enables an account', async () => {
+  const id = (await admin.ok('GET', '/overview')).customers.find((c) => c.username === 'alice').id;
   const alice = client(srv.base);
   await alice.ok('POST', '/api/auth/login', { username: 'alice', password: 'alice-password-1' });
 
-  await owner.ok('POST', `/api/admin/customers/${id}/sign-out`);
+  await admin.ok('POST', `/customers/${id}/sign-out`);
   assert.equal((await alice.call('GET', '/api/positions')).status, 401);
 
-  await owner.ok('POST', `/api/admin/customers/${id}/disable`);
+  await admin.ok('POST', `/customers/${id}/disable`);
   const refused = await alice.call('POST', '/api/auth/login', { username: 'alice', password: 'alice-password-1' });
   assert.equal(refused.status, 403);
-  await owner.ok('POST', `/api/admin/customers/${id}/enable`);
+  await admin.ok('POST', `/customers/${id}/enable`);
   await alice.ok('POST', '/api/auth/login', { username: 'alice', password: 'alice-password-1' });
 
-  const { temporaryPassword } = await owner.ok('POST', `/api/admin/customers/${id}/reset-password`);
+  const { temporaryPassword } = await admin.ok('POST', `/customers/${id}/reset-password`);
   assert.equal((await alice.call('GET', '/api/positions')).status, 401); // reset signs her out
   assert.equal((await alice.call('POST', '/api/auth/login', { username: 'alice', password: 'alice-password-1' })).status, 401);
   await alice.ok('POST', '/api/auth/login', { username: 'alice', password: temporaryPassword });
   await alice.ok('POST', '/api/auth/password', { current: temporaryPassword, next: 'alice-password-2' });
   assert.equal((await alice.ok('GET', '/api/positions'))[0].protocol, 'SecretProtocol'); // her data is untouched
-
-  // The owner can't lock themselves out.
-  const me = (await owner.ok('GET', '/api/auth/me')).user.id;
-  for (const a of ['disable', 'reset-password']) assert.equal((await owner.call('POST', `/api/admin/customers/${me}/${a}`)).status, 400);
-  assert.equal((await owner.call('DELETE', `/api/admin/customers/${me}`, { confirm: 'owner' })).status, 400);
 });
 
-test('closing sign-ups leaves only accounts the owner adds', async () => {
-  await owner.ok('PUT', '/api/admin/settings', { signupOpen: false });
+test('closing sign-ups leaves only accounts the admin adds', async () => {
+  await admin.ok('PUT', '/settings', { signupOpen: false });
   assert.equal((await anon.ok('GET', '/api/auth/me')).signupOpen, false);
   assert.equal((await client(srv.base).call('POST', '/api/auth/signup', { username: 'gina', password: 'gina-password-1' })).status, 403);
-  await owner.ok('PUT', '/api/admin/settings', { signupOpen: true });
+  await admin.ok('PUT', '/settings', { signupOpen: true });
   await signup('gina');
 });
 
 test('deleting an account removes it and its whole tracker, after typing the username', async () => {
   const hank = await signup('hank');
   await hank.ok('POST', '/api/positions', position);
-  const { id } = (await owner.ok('GET', '/api/admin/overview')).customers.find((c) => c.username === 'hank');
+  const { id } = (await admin.ok('GET', '/overview')).customers.find((c) => c.username === 'hank');
   const file = path.join(srv.dir, 'tenants', `u${id}.db`);
   assert.ok(fs.existsSync(file));
-  assert.equal((await owner.call('DELETE', `/api/admin/customers/${id}`, { confirm: 'wrong' })).status, 400);
-  await owner.ok('DELETE', `/api/admin/customers/${id}`, { confirm: 'hank' });
+  assert.equal((await admin.call('DELETE', `/customers/${id}`, { confirm: 'wrong' })).status, 400);
+  await admin.ok('DELETE', `/customers/${id}`, { confirm: 'hank' });
   assert.ok(!fs.existsSync(file));
   assert.equal((await hank.call('GET', '/api/positions')).status, 401);
   assert.equal((await client(srv.base).call('POST', '/api/auth/login', { username: 'hank', password: 'hank-password-1' })).status, 401);
   // The username is free again, and a new account with it starts empty.
   const again = await signup('hank', 'hank-password-2');
   assert.deepEqual(await again.ok('GET', '/api/positions'), []);
-  assert.ok((await owner.ok('GET', '/api/admin/overview')).activity.some((e) => e.kind === 'deleted' && e.username === 'hank' && e.by_user === 'owner'));
+  assert.ok((await admin.ok('GET', '/overview')).activity.some((e) => e.kind === 'deleted' && e.username === 'hank' && e.by_user === 'Diablo_Defi'));
+});
+
+test('the admin changes the password; other back-office sessions are signed out', async () => {
+  const other = await adminClient(srv.base);
+  assert.equal((await admin.call('POST', '/password', { current: 'wrong-password', next: 'admin-new-password' })).status, 400);
+  await admin.ok('POST', '/password', { current: ADMIN.password, next: 'admin-new-password' });
+  assert.equal((await other.call('GET', '/overview')).status, 401);
+  assert.equal((await admin.call('GET', '/overview')).status, 200);
+  await adminClient(srv.base, 'admin-new-password');
+  await admin.ok('POST', '/logout');
+  assert.equal((await admin.call('GET', '/overview')).status, 401);
+});
+
+test('wrong admin passwords are limited', async () => {
+  // Last: this locks the back-office sign-in from this address for 15 minutes.
+  // Earlier tests already made a few wrong attempts; at most 5 per address are allowed in 15 minutes.
+  const c = client(srv.base, `/${BACK_OFFICE}/api`);
+  let tries = 0, status;
+  do { status = (await c.call('POST', '/login', { username: ADMIN.username, password: `guess-${tries}-xxxxxx` })).status; tries++; } while (status === 401 && tries < 10);
+  assert.equal(status, 429);
+  assert.ok(tries <= 5, `${tries} tries`);
+  assert.equal((await c.call('POST', '/login', { username: ADMIN.username, password: 'admin-new-password' })).status, 429); // even the right one
+});
+
+test('the back office address is random unless ADMIN_PATH is set, and must be hard to guess', async () => {
+  const other = await startServer({ env: { ADMIN_PATH: '' } });
+  try {
+    const found = /Back office \(keep this address private\): (\S+)/.exec(other.output())?.[1];
+    assert.match(found, /\/bo-[a-z0-9]{16}\/$/);
+    assert.equal((await fetch(found.replace(/^http:\/\/localhost:\d+/, other.base))).status, 200);
+    assert.equal((await fetch(`${other.base}/${BACK_OFFICE}/`)).status, 404);
+  } finally { other.stop(); }
+  await assert.rejects(startServer({ env: { ADMIN_PATH: 'admin' } }), /not valid/);
+  await assert.rejects(startServer({ env: { ADMIN_PATH: 'short' } }), /not valid/);
 });

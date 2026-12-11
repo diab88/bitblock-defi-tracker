@@ -1,10 +1,11 @@
-// End-to-end API tests of the tracker itself, signed in as the owner, on a throwaway data folder. No network.
-// The owner's tracker starts as a copy of a single-user database from before accounts existed.
+// End-to-end API tests of the tracker itself, signed in as a customer, on a throwaway data folder. No network.
+// That customer's tracker starts as a copy of a single-user database from before accounts existed, moved into
+// a new account by the admin in the back office.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { openDb } from '../server/db.js';
-import { startServer, client } from './helpers.js';
+import { startServer, client, adminClient } from './helpers.js';
 
 const OWNER_PASSWORD = 'owner-test-password';
 let srv, owner;
@@ -15,7 +16,6 @@ const ok = (...a) => owner.ok(...a);
 const SYNCED_KEY = 'zerion|0x1111111111111111111111111111111111111111|Aave|Base';
 before(async () => {
   srv = await startServer({
-    env: { ADMIN_USERNAME: 'owner', ADMIN_PASSWORD: OWNER_PASSWORD },
     seed: (dir) => {
       const db = openDb(path.join(dir, 'tracker.db'));
       const w = db.prepare("INSERT INTO wallets (portfolio_id, name, address, kind, source, track_from) VALUES (1, 'Old synced', '0x5555555555555555555555555555555555555555', 'evm', 'metamask', '2026-01-01')").run().lastInsertRowid;
@@ -25,8 +25,11 @@ before(async () => {
       db.close();
     },
   });
+  const admin = await adminClient(srv.base);
+  const { temporaryPassword } = await admin.ok('POST', '/legacy/adopt', { username: 'owner' });
   owner = client(srv.base);
-  await owner.ok('POST', '/api/auth/login', { username: 'owner', password: OWNER_PASSWORD });
+  await owner.ok('POST', '/api/auth/login', { username: 'owner', password: temporaryPassword });
+  await owner.ok('POST', '/api/auth/password', { current: temporaryPassword, next: OWNER_PASSWORD });
 });
 after(() => srv?.stop());
 

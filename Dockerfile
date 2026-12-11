@@ -11,6 +11,7 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
 COPY server ./server
 COPY public ./public
+COPY backoffice ./backoffice
 COPY scripts/entrypoint.sh /usr/local/bin/tracker-entrypoint.sh
 RUN apk add --no-cache su-exec && mkdir -p /data && chown node:node /data
 VOLUME ["/data"]
