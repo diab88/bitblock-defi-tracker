@@ -60,8 +60,10 @@ Your data is still there, but that app doesn't see it.
 - **Pages:** `/` is the public landing page (what the tracker does, how it works, privacy, FAQ) with *Sign in* and
   *Create account*. Short links: `/signin` and `/signup`. When sign-ups are set to invite only, the landing page shows
   *Sign in* only. Nothing on these pages links to the back office.
-- **Customers** create an account on the sign-in page (when sign-ups are open), or the admin adds them in the back office
-  and sends them a one-time password. They choose their own password at first sign-in.
+- **Customers** create an account on the sign-in page (when sign-ups are open) with their first name, last name, email
+  address, a username and a password. Or the admin adds them in the back office (name and email optional there) and
+  sends them a one-time password; they choose their own password at first sign-in. The app sends no email: the address
+  is stored for the admin, who sees it in the back office. It isn't verified.
 - **Each tracker is separate:** every account has its own file, `DATA_DIR/tenants/u<id>.db`, holding its portfolios,
   wallets, positions, history and prices. Requests can only reach the signed-in account's file.
 - **The admin** is one account, separate from the customers: it has no tracker, signs in only in the back office, and
@@ -75,9 +77,11 @@ Your data is still there, but that app doesn't see it.
     positions and entries tracked, storage; daily activity and sign-ins by hour; device type, browser and operating
     system; how customers use the tracker; what they track (strategy, chain, protocol and currency names); and a
     *Needs attention* list (repeated failed sign-ins, unused one-time passwords, disabled or inactive accounts).
-  - **Customers:** search and filters, CSV download, add customer. Each customer opens with their sign-in history,
-    days active, usage counts, signed-in devices (with IP address, each can be signed out) and their own activity.
-    Actions: reset password, sign out everywhere, disable/enable, delete (type the username to confirm).
+  - **Customers:** each username with the customer's name and email address; search (name, username, email, IP
+    address) and filters, CSV download, add customer. Each customer opens with their details, sign-in history, days
+    active, usage counts, signed-in devices (with IP address, each can be signed out) and their own activity.
+    Actions: edit name and email, reset password, sign out everywhere, disable/enable, delete (type the username to
+    confirm). Accounts made before 3.2 have no name or email until the admin fills them in.
   - **Activity:** every sign-in, failed sign-in, account change and back-office sign-in, kept 90 days.
   - **Settings:** *Sign-ups open / Invite only*, the admin's password, the back office address, and moving the tracker
     from the single-user version into a customer account.

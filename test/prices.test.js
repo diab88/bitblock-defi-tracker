@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { startServer, client } from './helpers.js';
+import { startServer, client, person } from './helpers.js';
 
 // Every coin costs $2; EUR is $1.25 (from USDT's quote). `failing` makes it answer HTTP 500.
 const coingecko = { calls: 0, failing: false };
@@ -24,7 +24,7 @@ after(() => fake.close());
 
 const signup = async (srv, username) => {
   const c = client(srv.base);
-  await c.ok('POST', '/api/auth/signup', { username, password: `${username}-password-1` });
+  await c.ok('POST', '/api/auth/signup', { username, password: `${username}-password-1`, ...person(username) });
   return c;
 };
 const price = (prices, symbol) => prices.find((p) => p.symbol === symbol)?.usd_price;

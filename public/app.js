@@ -795,7 +795,7 @@ const LP_FEATURES = [
     'Fix any entry in place. Every edit and deletion is kept in the history and can be undone.'],
 ];
 const LP_STEPS = [
-  ['Create your account', 'Pick a username and a password. No email address, no wallet, no API keys.',
+  ['Create your account', 'Enter your name and email address, and pick a username and a password. No wallet, no API keys.',
     'Get your account', 'The operator sets it up and gives you a one-time password. You choose your own when you first sign in.'],
   ['Add your positions', 'Enter the deposit, date, currency, chain, strategy and wallet for each position.'],
   ['Update when you check', 'Record the current value, rewards and withdrawals. The dashboard does the math.'],
@@ -803,13 +803,13 @@ const LP_STEPS = [
 const LP_PRIVACY = [
   'A separate database for every account. No other account can reach yours.',
   'Nothing connects to your wallet or exchange. The tracker never reads a balance or signs anything.',
-  'The operator of this service sees usage counts, such as how many positions you have, but never your amounts.',
+  'The operator of this service sees your name, email address and usage counts, such as how many positions you have, but never your amounts.',
   'Passwords are stored as one-way hashes, and repeated wrong passwords are blocked.',
   'Download your whole tracker as JSON or CSV at any time.',
 ];
 const LP_FAQ = [
   ['Do I need to connect a wallet?', 'No. You enter every position yourself. Wallets are only labels, with an optional address kept for your reference.'],
-  ['Who can see my positions?', 'Only you. The operator can see that your account exists and how much it is used, never the positions or amounts in it.'],
+  ['Who can see my positions?', 'Only you. The operator can see your name, email address and how much your account is used, never the positions or amounts in it.'],
   ['How are returns calculated?', 'Profit and loss = current value + withdrawals + rewards − fees − deposit. Total return = profit ÷ deposit. Annualized = total return × 365 ÷ days held.'],
   ['What if I forget my password?', 'There is no email reset. Ask the operator of this service: you get a one-time password and choose a new one when you sign in.'],
   ['Can I take my data with me?', 'Yes. Download a JSON backup or a CSV of all positions and entries from the Guide page at any time.'],
@@ -892,7 +892,7 @@ function renderLanding() {
 
     <section class="lp-band">
       <h2>${signupOpen ? 'Start your tracker' : 'Already have an account?'}</h2>
-      <p>${signupOpen ? 'A username and a password is all it takes.' : 'Sign in to open your tracker.'}</p>
+      <p>${signupOpen ? 'Your name, your email address, a username and a password is all it takes.' : 'Sign in to open your tracker.'}</p>
       <div class="lp-cta">${join}</div>
     </section>
 
@@ -919,6 +919,10 @@ function renderAuth(mode = 'signin') {
       <p class="intro">${signup ? 'Your own private tracker: only you can see your portfolios and positions.' : 'Welcome back. Sign in to your tracker.'}</p>
       <p class="error hidden" id="authError" role="alert"></p>
       <form class="form" id="authForm">
+        ${signup ? `<label>First name<input name="firstName" autocomplete="given-name" required maxlength="60"></label>
+        <label>Last name<input name="lastName" autocomplete="family-name" required maxlength="60"></label>
+        <label class="full">Email address <span class="hint">seen only by the operator of this service</span>
+          <input name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" required maxlength="254"></label>` : ''}
         <label class="full">Username${signup ? ' <span class="hint">3–32 characters: lowercase letters, digits, . _ -</span>' : ''}
           <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="32"></label>
         <label class="full">Password${signup ? ' <span class="hint">at least 10 characters</span>' : ''}
@@ -944,7 +948,7 @@ function renderAuth(mode = 'signin') {
     const btn = form.querySelector('[type=submit]');
     btn.disabled = true;
     try {
-      const res = await fetch(signup ? '/api/auth/signup' : '/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: f.username, password: f.password }) });
+      const res = await fetch(signup ? '/api/auth/signup' : '/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: f.username, password: f.password, ...(signup ? { firstName: f.firstName, lastName: f.lastName, email: f.email } : {}) }) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       try { localStorage.removeItem('portfolio'); } catch {}

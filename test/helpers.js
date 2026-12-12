@@ -7,6 +7,8 @@ import path from 'node:path';
 
 export const BACK_OFFICE = 'test-back-office'; // the back office's address in tests (ADMIN_PATH)
 export const ADMIN = { username: 'Diablo_Defi', password: 'admin-test-password' };
+// The name and email address sign-up asks for, made up from the username.
+export const person = (username) => ({ firstName: 'Test', lastName: 'Customer', email: `${String(username).replace(/[^a-z0-9._-]/gi, '') || 'x'}@example.com` });
 
 export async function startServer({ env = {}, seed } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'defi-test-'));

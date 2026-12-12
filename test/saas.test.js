@@ -3,7 +3,8 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { startServer, client, adminClient, ADMIN, BACK_OFFICE } from './helpers.js';
+import { DatabaseSync } from 'node:sqlite';
+import { startServer, client, adminClient, person, ADMIN, BACK_OFFICE } from './helpers.js';
 
 let srv, anon, admin;
 before(async () => {
@@ -14,7 +15,7 @@ after(() => srv?.stop());
 
 const signup = async (username, password = `${username}-password-1`) => {
   const c = client(srv.base);
-  await c.ok('POST', '/api/auth/signup', { username, password });
+  await c.ok('POST', '/api/auth/signup', { username, password, ...person(username) });
   return c;
 };
 const position = { strategy: 'Staking', protocol: 'SecretProtocol', chain: 'Base', currency: 'USD', entry_date: '2026-01-01', deposit: 5000, current_value: 5100, valuation_date: '2026-02-01' };
@@ -32,16 +33,16 @@ test('without signing in, the page loads but no data does', async () => {
 
 test('sign-up checks the username and password', async () => {
   const c = client(srv.base);
-  assert.equal((await c.call('POST', '/api/auth/signup', { username: 'ab', password: 'long-enough-pw' })).status, 400);
-  assert.equal((await c.call('POST', '/api/auth/signup', { username: 'has space', password: 'long-enough-pw' })).status, 400);
-  assert.equal((await c.call('POST', '/api/auth/signup', { username: 'shorty', password: 'short' })).status, 400);
-  await c.ok('POST', '/api/auth/signup', { username: 'Carol', password: 'carol-password-1' });
+  assert.equal((await c.call('POST', '/api/auth/signup', { ...person('ab'), username: 'ab', password: 'long-enough-pw' })).status, 400);
+  assert.equal((await c.call('POST', '/api/auth/signup', { ...person('has space'), username: 'has space', password: 'long-enough-pw' })).status, 400);
+  assert.equal((await c.call('POST', '/api/auth/signup', { ...person('shorty'), username: 'shorty', password: 'short' })).status, 400);
+  await c.ok('POST', '/api/auth/signup', { ...person('Carol'), username: 'Carol', password: 'carol-password-1' });
   assert.equal((await c.ok('GET', '/api/auth/me')).user.username, 'carol'); // usernames are lowercase
-  assert.equal((await client(srv.base).call('POST', '/api/auth/signup', { username: 'CAROL', password: 'other-password-1' })).status, 409);
+  assert.equal((await client(srv.base).call('POST', '/api/auth/signup', { ...person('CAROL'), username: 'CAROL', password: 'other-password-1' })).status, 409);
 });
 
 test('the session cookie is HttpOnly and SameSite, and the password is not stored readably', async () => {
-  const r = await client(srv.base).call('POST', '/api/auth/signup', { username: 'dora', password: 'dora-password-1' });
+  const r = await client(srv.base).call('POST', '/api/auth/signup', { ...person('dora'), username: 'dora', password: 'dora-password-1' });
   assert.match(r.setCookie, /HttpOnly/i);
   assert.match(r.setCookie, /SameSite=Lax/i);
   const file = path.join(srv.dir, 'accounts.db');
@@ -193,7 +194,7 @@ test('only the admin signs in to the back office, and only there; there is no se
   // The admin can't sign in on the customer pages, has no tracker, and its name can't be taken by a customer.
   assert.equal((await client(srv.base).call('POST', '/api/auth/login', ADMIN)).status, 401);
   assert.equal((await fetch(`${srv.base}/api/positions`, { headers: { cookie: `bb_admin=${admin.jar.bb_admin}` } })).status, 401);
-  assert.equal((await client(srv.base).call('POST', '/api/auth/signup', { username: 'diablo_defi', password: 'customer-password' })).status, 409);
+  assert.equal((await client(srv.base).call('POST', '/api/auth/signup', { ...person('diablo_defi'), username: 'diablo_defi', password: 'customer-password' })).status, 409);
   // Accounts added in the back office are always customers.
   const { username, temporaryPassword } = await admin.ok('POST', '/customers', { username: 'ivan', role: 'admin' });
   assert.equal(username, 'ivan');
@@ -236,8 +237,8 @@ test('the back office shows customers, sign-ins, devices and usage counts, never
   const csv = await fetch(office('/api/customers.csv'), { headers: { cookie: `bb_admin=${admin.jar.bb_admin}` } });
   assert.match(csv.headers.get('content-type'), /text\/csv/);
   const lines = (await csv.text()).split('\n');
-  assert.match(lines[0], /^Username,Status,Created/);
-  assert.ok(lines.some((l) => l.startsWith('alice,active,')));
+  assert.match(lines[0], /^Username,First name,Last name,Email,Status,Created/);
+  assert.ok(lines.some((l) => l.startsWith('alice,Test,Customer,alice@example.com,active,')));
 });
 
 test('one customer in detail: their devices, which can be signed out one at a time', async () => {
@@ -272,6 +273,48 @@ test('the admin adds a customer; it starts with a one-time password that must be
   assert.equal((await admin.call('POST', '/customers', { username: 'frank' })).status, 409);
 });
 
+test('sign-up asks for first name, last name and email address', async () => {
+  const c = client(srv.base);
+  const base = { username: 'hanna', password: 'hanna-password-1', firstName: 'Hanna', lastName: 'Berg', email: 'hanna@example.com' };
+  for (const [field, value, message] of [['firstName', '', /first name/], ['lastName', '  ', /last name/], ['email', undefined, /email address/],
+    ['email', 'not-an-email', /valid email/], ['email', 'hanna@localhost', /valid email/], ['firstName', 'x'.repeat(61), /at most 60/]]) {
+    const r = await c.call('POST', '/api/auth/signup', { ...base, [field]: value });
+    assert.equal(r.status, 400, `${field}=${value}`);
+    assert.match(r.data.error, message);
+  }
+  await c.ok('POST', '/api/auth/signup', { ...base, firstName: '  Hanna  Maria ', email: ' Hanna.Berg@Example.COM ' });
+
+  // The back office shows them next to the username, cleaned up.
+  const hanna = (await admin.ok('GET', '/overview')).customers.find((x) => x.username === 'hanna');
+  assert.deepEqual([hanna.firstName, hanna.lastName, hanna.email], ['Hanna Maria', 'Berg', 'hanna.berg@example.com']);
+  const detail = await admin.ok('GET', `/customers/${hanna.id}`);
+  assert.equal(detail.customer.email, 'hanna.berg@example.com');
+});
+
+test('the admin adds name and email when creating a customer, and corrects them later', async () => {
+  await admin.ok('POST', '/customers', { username: 'nadia', firstName: 'Nadia', lastName: 'Petrova', email: 'nadia@example.com' });
+  await admin.ok('POST', '/customers', { username: 'jules' }); // name and email are optional here
+  let list = (await admin.ok('GET', '/overview')).customers;
+  const nadia = list.find((x) => x.username === 'nadia');
+  const jules = list.find((x) => x.username === 'jules');
+  assert.equal(nadia.email, 'nadia@example.com');
+  assert.deepEqual([jules.firstName, jules.lastName, jules.email], [null, null, null]);
+
+  const r = await admin.ok('PUT', `/customers/${jules.id}/details`, { firstName: '=SUM(A1)', lastName: 'Verne', email: 'Jules@Example.com' });
+  assert.equal(r.customer.email, 'jules@example.com');
+  assert.equal((await admin.call('PUT', `/customers/${jules.id}/details`, { email: 'nope' })).status, 400);
+  await admin.ok('PUT', `/customers/${nadia.id}/details`, { firstName: 'Nadia', lastName: '', email: '' }); // empty clears
+  list = (await admin.ok('GET', '/overview')).customers;
+  assert.deepEqual(['firstName', 'lastName', 'email'].map((k) => list.find((x) => x.username === 'nadia')[k]), ['Nadia', null, null]);
+  assert.ok((await admin.ok('GET', `/customers/${jules.id}`)).activity.some((a) => a.kind === 'details_changed' && a.by_user === 'Diablo_Defi'));
+
+  // The CSV has the columns; a name that looks like a formula stays text in spreadsheet programs.
+  const res = await fetch(`${srv.base}/${BACK_OFFICE}/api/customers.csv`, { headers: { cookie: Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ') } });
+  const csv = await res.text();
+  assert.match(csv.split('\n')[0], /^Username,First name,Last name,Email,Status/);
+  assert.match(csv, /\njules,'=SUM\(A1\),Verne,jules@example\.com,active/);
+});
+
 test('the admin resets a password, signs a customer out, disables and enables an account', async () => {
   const id = (await admin.ok('GET', '/overview')).customers.find((c) => c.username === 'alice').id;
   const alice = client(srv.base);
@@ -297,7 +340,7 @@ test('the admin resets a password, signs a customer out, disables and enables an
 test('closing sign-ups leaves only accounts the admin adds', async () => {
   await admin.ok('PUT', '/settings', { signupOpen: false });
   assert.equal((await anon.ok('GET', '/api/auth/me')).signupOpen, false);
-  assert.equal((await client(srv.base).call('POST', '/api/auth/signup', { username: 'gina', password: 'gina-password-1' })).status, 403);
+  assert.equal((await client(srv.base).call('POST', '/api/auth/signup', { ...person('gina'), username: 'gina', password: 'gina-password-1' })).status, 403);
   await admin.ok('PUT', '/settings', { signupOpen: true });
   await signup('gina');
 });
@@ -339,6 +382,26 @@ test('wrong admin passwords are limited', async () => {
   assert.equal(status, 429);
   assert.ok(tries <= 5, `${tries} tries`);
   assert.equal((await c.call('POST', '/login', { username: ADMIN.username, password: 'admin-new-password' })).status, 429); // even the right one
+});
+
+test('accounts made before 3.2 keep working, with an empty name and email', async () => {
+  const seed = (dir) => {
+    const db = new DatabaseSync(path.join(dir, 'accounts.db'));
+    db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'customer', status TEXT NOT NULL DEFAULT 'active', must_change_password INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT NOT NULL DEFAULT 'signup', created_at TEXT NOT NULL DEFAULT (datetime('now')), last_login_at TEXT, last_seen_at TEXT,
+      login_count INTEGER NOT NULL DEFAULT 0)`);
+    db.prepare('INSERT INTO users (username, password_hash) VALUES (?, ?)').run('oldtimer', 'scrypt$x');
+    db.close();
+  };
+  const s = await startServer({ seed });
+  try {
+    const bo = await adminClient(s.base);
+    const old = (await bo.ok('GET', '/overview')).customers.find((x) => x.username === 'oldtimer');
+    assert.deepEqual([old.firstName, old.lastName, old.email], [null, null, null]);
+    await bo.ok('PUT', `/customers/${old.id}/details`, { firstName: 'Olga', lastName: 'Old', email: 'olga@example.com' });
+    assert.equal((await bo.ok('GET', `/customers/${old.id}`)).customer.email, 'olga@example.com');
+  } finally { s.stop(); }
 });
 
 test('the back office address is random unless ADMIN_PATH is set, and must be hard to guess', async () => {

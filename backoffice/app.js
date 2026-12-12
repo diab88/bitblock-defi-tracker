@@ -52,6 +52,7 @@ const ACTIVITY = {
   signin: 'Signed in', failed: 'Failed sign-in', signup: 'Created an account', signout: 'Signed out', password_changed: 'Changed password',
   created: 'Account added', password_reset: 'Password reset', disabled: 'Account disabled', enabled: 'Account enabled',
   signed_out: 'Signed out everywhere', session_ended: 'Device signed out', deleted: 'Account deleted', legacy_moved: 'Earlier tracker moved in',
+  details_changed: 'Name or email changed',
   admin_signin: 'Admin signed in', admin_failed: 'Failed admin sign-in', admin_signout: 'Admin signed out',
   admin_password_set: 'Admin password chosen', admin_password_changed: 'Admin password changed',
   signups_opened: 'Sign-ups opened', signups_closed: 'Sign-ups set to invite only',
@@ -61,7 +62,7 @@ const GROUPS = {
   all: () => true,
   signins: (k) => ['signin', 'signup', 'signout'].includes(k),
   failed: (k) => k === 'failed' || k === 'admin_failed',
-  changes: (k) => ['created', 'password_reset', 'password_changed', 'disabled', 'enabled', 'signed_out', 'session_ended', 'deleted', 'legacy_moved'].includes(k),
+  changes: (k) => ['created', 'password_reset', 'password_changed', 'disabled', 'enabled', 'signed_out', 'session_ended', 'deleted', 'legacy_moved', 'details_changed'].includes(k),
   admin: (k) => k.startsWith('admin_') || k.startsWith('signups_'),
 };
 
@@ -210,13 +211,21 @@ const refresh = () => route(true);
 const head = (eyebrow, title, text, actions = '') => `<div class="page-head"><div><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><p>${text}</p></div>${actions ? `<div class="actions">${actions}</div>` : ''}</div>`;
 const kpi = (label, value, sub, hero = false) => `<div class="card kpi${hero ? ' hero' : ''}"><div class="label">${label}</div><div class="value">${value}</div><div class="sub">${sub}</div></div>`;
 const addButton = '<button class="btn primary" data-add>+ Add customer</button>';
+const fullName = (c) => [c.firstName, c.lastName].filter(Boolean).join(' ');
+// First name, last name and email fields, filled with a customer's current values.
+const detailFields = (c = {}, hint = '') => `
+      <label>First name${hint}<input name="firstName" value="${esc(c.firstName || '')}" maxlength="60" autocomplete="off"></label>
+      <label>Last name${hint}<input name="lastName" value="${esc(c.lastName || '')}" maxlength="60" autocomplete="off"></label>
+      <label class="full">Email address${hint}<input name="email" type="email" value="${esc(c.email || '')}" maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false"></label>`;
+const details = (f) => ({ firstName: f.firstName, lastName: f.lastName, email: f.email });
 function bindAdd() {
   $$('[data-add]').forEach((b) => (b.onclick = () => openModal(`<div class="modal-body"><h2>Add customer</h2>
       <p>You get a one-time password to send them. They choose their own password when they first sign in.</p><div class="form">
+      ${detailFields({}, ' <span class="hint">optional</span>')}
       <label class="full">Username <span class="hint">3–32 characters: lowercase letters, digits, . _ -</span><input name="username" required maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label></div></div>
     <div class="modal-foot"><button class="btn" data-cancel>Cancel</button><button class="btn primary" type="submit">Create account</button></div>`,
   async (f) => {
-    const r = await api('POST', 'customers', { username: f.username });
+    const r = await api('POST', 'customers', { username: f.username, ...details(f) });
     setTimeout(() => showTempPassword(r.username, r.temporaryPassword, `Account “${r.username}” is ready.`));
     refresh();
   })));
@@ -308,16 +317,18 @@ function renderCustomers() {
   const d = data;
   view.innerHTML = `${head('Back office', 'Customers', `${d.customers.length} account(s). Passwords are never shown or stored readably; a reset gives the customer a one-time password.`,
       `<a class="btn" href="api/customers.csv" download>Download CSV</a>${addButton}`)}
-    <div class="filters bo-filters"><input type="search" id="search" placeholder="Search username or IP address" value="${esc(search)}" aria-label="Search customers">
+    <div class="filters bo-filters"><input type="search" id="search" placeholder="Search name, username, email or IP address" value="${esc(search)}" aria-label="Search customers">
       <div class="segmented" id="filterSeg">${Object.entries(FILTERS).map(([v, [l, fn]]) => `<button data-v="${v}" class="${filter === v ? 'on' : ''}">${l} <span class="muted">${d.customers.filter(fn).length}</span></button>`).join('')}</div></div>
     <section class="card"><div class="table-wrap" id="customerTable"></div></section>`;
   const draw = () => {
     const q = search.trim().toLowerCase();
-    const list = d.customers.filter(FILTERS[filter][1]).filter((c) => !q || c.username.includes(q) || (c.lastIp || '').includes(q));
+    const list = d.customers.filter(FILTERS[filter][1])
+      .filter((c) => !q || [c.username, fullName(c), c.email, c.lastIp].some((v) => (v || '').toLowerCase().includes(q)));
     $('#customerTable').innerHTML = !list.length ? '<div class="empty"><p>No customers match.</p></div>'
       : `<table class="admin-table bo-table"><thead><tr><th>Customer</th><th>Last active</th><th>Last sign-in</th><th class="num">Sign-ins</th><th class="num">Days active</th><th class="num">Devices</th><th class="num">Positions</th><th class="num">Entries</th><th class="num">Storage</th><th></th></tr></thead><tbody>
       ${list.map((c) => { const u = c.usage; return `<tr data-id="${c.id}" tabindex="0">
-        <td class="wrap"><strong>${esc(c.username)}</strong> ${statusTags(c)}<span class="sub">Joined ${day(c.createdAt)} · ${origin(c)}</span></td>
+        <td class="wrap"><strong>${esc(c.username)}</strong>${fullName(c) ? ` <span class="bo-person">${esc(fullName(c))}</span>` : ''} ${statusTags(c)}
+          <span class="sub">${c.email ? `${esc(c.email)} · ` : '<span class="bo-missing">No name or email</span> · '}Joined ${day(c.createdAt)} · ${origin(c)}</span></td>
         <td title="${esc(when(c.lastSeenAt))}">${ago(c.lastSeenAt)}</td>
         <td title="${esc(when(c.lastLoginAt))}">${ago(c.lastLoginAt)}<span class="sub">${esc(c.lastDevice || '')}${c.lastIp ? ` · ${esc(c.lastIp)}` : ''}</span></td>
         <td class="num">${c.logins30d}<span class="sub">${c.logins} in total${c.failedLogins30d ? ` · <span class="neg">${c.failedLogins30d} failed</span>` : ''}</span></td>
@@ -353,6 +364,9 @@ async function openCustomer(id) {
       <button class="btn" data-act="signout" ${c.activeSessions ? '' : 'disabled'}>Sign out everywhere</button>
       <button class="btn" data-act="${c.status === 'disabled' ? 'enable' : 'disable'}">${c.status === 'disabled' ? 'Enable account' : 'Disable account'}</button>
       <button class="btn danger" data-act="delete">Delete</button></div>
+    <h3 class="bo-h3">Details <button class="btn sm" data-act="details">Edit</button></h3>
+    <div class="metric-grid bo-details">${metric('Name', fullName(c) ? esc(fullName(c)) : '<span class="muted">—</span>')}
+      ${metric('Email address', c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : '<span class="muted">—</span>')}${metric('Username', esc(c.username))}</div>
     <h3 class="bo-h3">Sign-ins</h3>
     <div class="metric-grid">${metric('Last sign-in', ago(c.lastLoginAt))}${metric('Last active', ago(c.lastSeenAt))}${metric('Days active, 30 days', `${c.daysActive30d} of 30`)}
       ${metric('Sign-ins, 30 days', c.logins30d)}${metric('Sign-ins in total', c.logins)}${metric('Failed, 30 days', `<span class="${c.failedLogins30d ? 'neg' : ''}">${c.failedLogins30d}</span>`)}</div>
@@ -377,6 +391,10 @@ async function openCustomer(id) {
     setTimeout(() => showTempPassword(c.username, x.temporaryPassword, `New one-time password for “${c.username}”.`));
     after();
   }));
+  act('details', () => openModal(`<div class="modal-body"><h2>Name and email of “${esc(c.username)}”</h2>
+      <p>Leave a field empty to clear it.</p><div class="form">${detailFields(c)}</div></div>
+    <div class="modal-foot"><button class="btn" data-cancel>Cancel</button><button class="btn primary" type="submit">Save</button></div>`,
+  async (f) => { await api('PUT', `${url}/details`, details(f)); after('Details saved'); }));
   act('signout', async () => { const x = await api('POST', `${url}/sign-out`); after(`Signed ${c.username} out of ${x.sessions} device(s)`); });
   act('disable', () => confirmModal('Disable account?', `${c.username} is signed out and can’t sign in until you enable the account again. Their data is kept.`, 'Disable', async () => { await api('POST', `${url}/disable`); after('Account disabled'); }));
   act('enable', async () => { await api('POST', `${url}/enable`); after('Account enabled'); });

@@ -150,6 +150,9 @@ export function backofficeRoutes(app, { accounts, tenants, adminPath, legacyDb, 
     return users.map((u) => ({
       id: u.id,
       username: u.username,
+      firstName: u.first_name,
+      lastName: u.last_name,
+      email: u.email,
       status: u.status,
       createdBy: u.created_by,
       createdAt: u.created_at,
@@ -287,13 +290,18 @@ export function backofficeRoutes(app, { accounts, tenants, adminPath, legacyDb, 
 
   // The whole customer list as a spreadsheet file.
   r.get('/api/customers.csv', (_req, res) => {
-    const cell = (v) => (v === null || v === undefined ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
-    const cols = ['Username', 'Status', 'Created', 'Created by', 'Last sign-in', 'Last active', 'Sign-ins', 'Sign-ins 30 days', 'Failed sign-ins 30 days',
+    // Text a customer typed (names, email) that starts like a formula is kept as text in spreadsheet programs.
+    const cell = (v) => {
+      if (v === null || v === undefined) return '';
+      const s = typeof v === 'string' && /^[=+\-@\t\r]/.test(v) ? `'${v}` : String(v);
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const cols = ['Username', 'First name', 'Last name', 'Email', 'Status', 'Created', 'Created by', 'Last sign-in', 'Last active', 'Sign-ins', 'Sign-ins 30 days', 'Failed sign-ins 30 days',
       'Days active 30 days', 'Signed-in devices', 'Last device', 'Portfolios', 'Wallets', 'Positions', 'Open positions', 'Entries', 'Storage (KB)'];
     const lines = [cols.join(',')];
     for (const c of customerList(null)) {
       const u = c.usage || {};
-      lines.push([c.username, c.status, c.createdAt, c.createdBy, c.lastLoginAt, c.lastSeenAt, c.logins, c.logins30d, c.failedLogins30d, c.daysActive30d,
+      lines.push([c.username, c.firstName, c.lastName, c.email, c.status, c.createdAt, c.createdBy, c.lastLoginAt, c.lastSeenAt, c.logins, c.logins30d, c.failedLogins30d, c.daysActive30d,
         c.activeSessions, c.lastDevice, u.portfolios, u.wallets, u.positions, u.open, u.entries, u.sizeBytes ? Math.round(u.sizeBytes / 1024) : ''].map(cell).join(','));
     }
     res.set('Content-Type', 'text/csv').set('Content-Disposition', `attachment; filename="customers-${new Date().toISOString().slice(0, 10)}.csv"`).send(lines.join('\n'));
@@ -303,11 +311,21 @@ export function backofficeRoutes(app, { accounts, tenants, adminPath, legacyDb, 
   // New customer with a one-time password; they choose their own at first sign-in.
   r.post('/api/customers', wrap(async (req, res) => {
     const password = temporaryPassword();
-    const user = await accounts.createUser({ username: req.body?.username, password, createdBy: 'admin', mustChange: true });
+    const { firstName, lastName, email } = req.body || {};
+    const user = await accounts.createUser({ username: req.body?.username, password, createdBy: 'admin', mustChange: true, details: { firstName, lastName, email } });
     tenants.get(user.id);
     accounts.log('created', { user, ...by(req) });
     res.status(201).json({ username: user.username, temporaryPassword: password });
   }));
+
+  // Corrects or fills in a customer's name and email address.
+  r.put('/api/customers/:id/details', (req, res) => {
+    const u = target(req);
+    const { firstName, lastName, email } = req.body || {};
+    accounts.updateDetails(u.id, { firstName, lastName, email });
+    accounts.log('details_changed', { user: u, ...by(req) });
+    res.json({ customer: customerList(null).find((c) => c.id === u.id) });
+  });
 
   r.post('/api/customers/:id/reset-password', wrap(async (req, res) => {
     const u = target(req);

@@ -61,3 +61,9 @@ body.bo-signed-out .bo-main { padding: 0; max-width: none; }
   .bo-main { padding: 18px 16px 48px; }
 }
 @media (max-width: 560px) { .bo-kpis { grid-template-columns: 1fr; } .bo-inline { grid-template-columns: 1fr; } }
+
+/* Customer name and email next to the username */
+.bo-person { font-weight: 500; color: var(--ink-2); margin-left: 4px; }
+.bo-missing { color: var(--muted); font-style: italic; }
+.bo-details .v { overflow-wrap: anywhere; }
+.bo-h3 .btn.sm { margin-left: 8px; vertical-align: middle; }

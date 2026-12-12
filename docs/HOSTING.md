@@ -126,6 +126,7 @@ jobs:
 - In the back office, under **Settings**, decide between *Sign-ups open* (anyone with the link can create an account) and *Invite only*
   (you add each account and send them a one-time password).
 - **The tracker shows money figures but gives no financial advice.** If you charge for it, add terms of service
-  and a privacy notice. The activity log keeps IP addresses for 90 days.
+  and a privacy notice. The app stores each customer's name and email address (until the account is deleted) and
+  keeps IP addresses in the activity log for 90 days: personal data, which a privacy notice has to mention.
 - **Password resets go through you:** the app sends no email. A customer who forgets their password asks you,
   and you use *Reset password* in the back office (**Customers**, then the customer).

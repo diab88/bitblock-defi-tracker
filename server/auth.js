@@ -50,7 +50,8 @@ export function authRoutes(app, { accounts, tenants }) {
     if (!signupOpen()) throw new HttpError(403, 'New sign-ups are closed. Ask the owner for an account.');
     const { ip, userAgent } = who(req);
     if (accounts.recentSignups(ip) >= SIGNUPS_PER_IP) throw new HttpError(429, 'Too many new accounts from this network. Try again in an hour.');
-    const user = await accounts.createUser({ username: req.body?.username, password: req.body?.password });
+    const { firstName, lastName, email } = req.body || {};
+    const user = await accounts.createUser({ username: req.body?.username, password: req.body?.password, details: { firstName, lastName, email }, requireDetails: true });
     tenants.get(user.id); // the customer's own, empty tracker
     accounts.log('signup', { user, ip, userAgent });
     setSessionCookie(req, res, accounts.createSession(user, { ip, userAgent }));

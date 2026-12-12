@@ -20,6 +20,25 @@ export const ADMIN_SESSION_HOURS = 12;
 // The activity log holds IP addresses and browser details: personal data, so it is only kept this long.
 export const ACTIVITY_RETENTION_DAYS = 90;
 
+// A customer's name and email address, asked at sign-up. Returns the cleaned-up values, or { error }. With
+// required, all three must be given (sign-up); otherwise empty fields are stored as empty (the admin's forms).
+const NAME_MAX = 60;
+const EMAIL_MAX = 254;
+const EMAIL_RE = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
+export function cleanDetails(d, { required = false } = {}) {
+  const str = (v) => (typeof v === 'string' ? v.normalize('NFC').replace(/\s+/g, ' ').trim() : '');
+  const out = { firstName: str(d?.firstName), lastName: str(d?.lastName), email: str(d?.email).toLowerCase() };
+  for (const [key, label] of [['firstName', 'first name'], ['lastName', 'last name'], ['email', 'email address']]) {
+    if (!out[key]) {
+      if (required) return { error: `Enter your ${label}.` };
+      out[key] = null;
+    } else if (/\p{Cc}/u.test(out[key])) return { error: `The ${label} contains characters that aren’t allowed.` };
+  }
+  if (out.firstName?.length > NAME_MAX || out.lastName?.length > NAME_MAX) return { error: `Names can be at most ${NAME_MAX} characters.` };
+  if (out.email && (out.email.length > EMAIL_MAX || !EMAIL_RE.test(out.email))) return { error: 'Enter a valid email address, like name@example.com.' };
+  return out;
+}
+
 export const normalizeUsername = (u) => (typeof u === 'string' ? u.trim().toLowerCase() : '');
 export function checkUsername(u) {
   if (!USERNAME_RE.test(u)) return `Username must be ${USERNAME_RULE}.`;
@@ -126,6 +145,9 @@ export function openAccounts(file) {
   // Before the admin had its own account, admins were customers with an extra role and their own tracker.
   // They become ordinary customers (keeping their tracker); the back office belongs to the one admin only.
   const formerAdmins = db.prepare("UPDATE users SET role = 'customer' WHERE role = 'admin' RETURNING username").all().map((r) => r.username);
+  // Name and email address (since 3.2). Accounts made before have them empty until the admin fills them in.
+  const userColumns = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
+  for (const col of ['first_name', 'last_name', 'email']) if (!userColumns.has(col)) db.exec(`ALTER TABLE users ADD COLUMN ${col} TEXT`);
 
   const userById = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   const userByName = (u) => db.prepare('SELECT * FROM users WHERE username = ?').get(normalizeUsername(u));
@@ -155,15 +177,25 @@ export function openAccounts(file) {
     }),
     recentSignups: (ip) => (ip ? countSince("kind = 'signup' AND ip = ?", 60, ip) : 0),
 
-    async createUser({ username, password, role = 'customer', createdBy = 'signup', mustChange = false }) {
+    // details: first name, last name and email; requireDetails makes all three compulsory (sign-up).
+    async createUser({ username, password, role = 'customer', createdBy = 'signup', mustChange = false, details = {}, requireDetails = false }) {
       const u = normalizeUsername(username);
-      const problem = checkUsername(u) || checkPassword(password);
+      const d = cleanDetails(details, { required: requireDetails });
+      const problem = d.error || checkUsername(u) || checkPassword(password);
       if (problem) { const e = new Error(problem); e.status = 400; throw e; }
       if (userByName(u) || isAdminName(u)) { const e = new Error('That username is taken.'); e.status = 409; throw e; }
       const hash = await hashPassword(password);
-      const id = db.prepare('INSERT INTO users (username, password_hash, role, created_by, must_change_password) VALUES (?, ?, ?, ?, ?)')
-        .run(u, hash, role, createdBy, mustChange ? 1 : 0).lastInsertRowid;
+      const id = db.prepare('INSERT INTO users (username, password_hash, role, created_by, must_change_password, first_name, last_name, email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(u, hash, role, createdBy, mustChange ? 1 : 0, d.firstName, d.lastName, d.email).lastInsertRowid;
       return userById(Number(id));
+    },
+
+    // The admin corrects or fills in a customer's name and email (empty fields are cleared).
+    updateDetails(userId, details) {
+      const d = cleanDetails(details);
+      if (d.error) { const e = new Error(d.error); e.status = 400; throw e; }
+      db.prepare('UPDATE users SET first_name = ?, last_name = ?, email = ? WHERE id = ?').run(d.firstName, d.lastName, d.email, userId);
+      return userById(userId);
     },
 
     // Returns the user when the password matches, null otherwise. Always does the same amount of work.
