@@ -565,7 +565,7 @@ if (PRICE_REFRESH_HOURS > 0) {
 // Full backup of the signed-in customer's tracker, every portfolio (version 2 adds portfolios and correction
 // history; version 1 files still import). Restoring replaces only that customer's own data.
 app.get('/api/export', (_req, res) => {
-  res.set('Content-Disposition', `attachment; filename="defi-tracker-${today()}.json"`);
+  res.set('Content-Disposition', `attachment; filename="lumera-backup-${today()}.json"`);
   res.json({
     version: 2,
     exportedAt: new Date().toISOString(),
@@ -586,12 +586,12 @@ app.get('/api/export.csv', (req, res) => {
     const m = p.metrics;
     lines.push([p.wallet, p.strategy, p.protocol, p.chain, p.currency, p.entry_date, p.exit_date, m.valuationDate, p.deposit, m.currentValue, m.rewards, m.fees, p.expected_return, m.pnl, m.totalReturn, m.annualized, m.duration, m.status, p.comments, m.usdPrice, m.pnlUsd, m.usdPriceDate, m.withdrawals].map(csvCell).join(','));
   }
-  res.set('Content-Type', 'text/csv').set('Content-Disposition', `attachment; filename="defi-positions-${today()}.csv"`).send(lines.join('\n'));
+  res.set('Content-Type', 'text/csv').set('Content-Disposition', `attachment; filename="lumera-positions-${today()}.csv"`).send(lines.join('\n'));
 });
 
 app.post('/api/import', (req, res) => {
   const b = req.body;
-  if (![1, 2].includes(b?.version) || !Array.isArray(b.positions)) throw new HttpError(400, 'not a BitBlock DeFi Tracker export file');
+  if (![1, 2].includes(b?.version) || !Array.isArray(b.positions)) throw new HttpError(400, 'not a Lumera export file');
   db.exec('BEGIN');
   try {
     db.exec('DELETE FROM dex_accounts; DELETE FROM suggestions; DELETE FROM event_revisions; DELETE FROM events; DELETE FROM positions; DELETE FROM debank_snapshots; DELETE FROM wallets; DELETE FROM portfolios;');
@@ -635,7 +635,7 @@ function siteAddress() {
 app.listen(PORT, () => {
   const users = accounts.db.prepare('SELECT COUNT(*) n FROM users').get().n;
   const site = siteAddress();
-  console.log(`BitBlock DeFi Tracker is running: open ${site} (${users} customer account(s); price refresh: ${PRICE_REFRESH_HOURS ? `every ${PRICE_REFRESH_HOURS}h` : 'off'})`);
+  console.log(`Lumera is running: open ${site} (${users} customer account(s); price refresh: ${PRICE_REFRESH_HOURS ? `every ${PRICE_REFRESH_HOURS}h` : 'off'})`);
   console.log(`Back office (keep this address private): ${site}/${ADMIN_PATH}/`);
   if (!accounts.admin().password_hash) console.log(`First sign-in to the back office: enter the username "${adminAccount.username}" and choose your password there.`);
 });

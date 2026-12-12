@@ -134,7 +134,7 @@ function renderSignIn(step = 'username', username = '') {
   };
   const [title, intro] = heads[step];
   view.innerHTML = `<div class="bo-auth"><div class="auth">
-    <div class="auth-brand"><img src="/logo.png" alt="" width="44" height="44"><span class="brand-text"><span class="brand-name">BitBlock</span><span class="brand-sub"><b>Back office</b></span></span></div>
+    <div class="auth-brand"><img src="/logo.svg" alt="" width="52" height="36"><span class="brand-text"><span class="brand-name">LUMERA</span><span class="brand-sub">Back office</span></span></div>
     <div class="card"><h1>${title}</h1><p class="intro">${intro}</p>
       <p class="error hidden" id="authError" role="alert"></p>
       <form class="form" id="authForm">

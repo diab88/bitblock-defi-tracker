@@ -847,7 +847,7 @@ function renderLanding() {
     : '<a class="btn primary" href="#/signin">Sign in</a>';
   view.innerHTML = `<div class="lp">
     <header class="lp-nav">
-      <a class="lp-brand" href="#/"><img src="/logo.png" alt="" width="36" height="36"><span class="brand-text"><span class="brand-name">BitBlock</span><span class="brand-sub"><b>DeFi Tracker</b></span></span></a>
+      <a class="lp-brand" href="#/"><img src="/logo.svg" alt="" width="46" height="32"><span class="brand-text"><span class="brand-name">LUMERA</span><span class="brand-sub">DeFi Portfolio Tracker</span></span></a>
       <nav class="lp-links" aria-label="Page sections"><button data-goto="lpFeatures">Features</button><button data-goto="lpSteps">How it works</button><button data-goto="lpPrivacy">Privacy</button><button data-goto="lpFaq">FAQ</button></nav>
       <div class="lp-nav-actions">
         <button class="icon-btn" id="lpTheme" aria-label="Switch light / dark"><svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></svg></button>
@@ -859,7 +859,7 @@ function renderLanding() {
       <div class="lp-hero-text">
         <span class="lp-eyebrow">DeFi position journal</span>
         <h1>Know what every DeFi position <span class="lp-accent">really earns</span>.</h1>
-        <p class="lp-lead">Log deposits, value updates, rewards, fees and withdrawals as they happen. BitBlock works out profit, total return and annualized yield for each position and across your whole portfolio.</p>
+        <p class="lp-lead">Log deposits, value updates, rewards, fees and withdrawals as they happen. Lumera works out profit, total return and annualized yield for each position and across your whole portfolio.</p>
         <div class="lp-cta">${join}</div>
         ${signupOpen ? '' : '<p class="lp-invite">New accounts are by invitation. Ask the operator of this service for one.</p>'}
         <ul class="lp-checks"><li>No wallet connection</li><li>No exchange API keys</li><li>Private to your account</li></ul>
@@ -869,7 +869,7 @@ function renderLanding() {
 
     <section class="lp-section" id="lpFeatures">
       <div class="lp-head"><span class="lp-eyebrow">Features</span><h2>Everything the spreadsheet did, without the spreadsheet</h2>
-        <p>The same position journal and formulas as the BitBlock DeFi strategy tracker, with charts and live prices added.</p></div>
+        <p>The position journal and formulas of a DeFi strategy spreadsheet, with charts and live prices added.</p></div>
       <div class="lp-grid">${LP_FEATURES.map(([icon, t, d]) => `<div class="lp-card"><span class="lp-icon">${lpIcon(icon)}</span><h3>${t}</h3><p>${d}</p></div>`).join('')}</div>
       <div class="lp-formula"><span><b>P/L</b> = value + withdrawals + rewards − fees − deposit</span><span><b>Total return</b> = P/L ÷ deposit</span><span><b>Annualized</b> = total return × 365 ÷ days</span></div>
     </section>
@@ -897,7 +897,7 @@ function renderLanding() {
     </section>
 
     <footer class="lp-foot">
-      <span>© ${new Date().getFullYear()} BitBlock Finance · DeFi Tracker</span>
+      <span>© ${new Date().getFullYear()} Lumera · DeFi Portfolio Tracker</span>
       <span>Not financial advice. The tracker shows the numbers you enter.</span>
     </footer>
   </div>`;
@@ -912,7 +912,7 @@ function renderAuth(mode = 'signin') {
   document.body.classList.remove('landing');
   const signup = mode === 'signup' && signupOpen;
   view.innerHTML = `<div class="auth">
-    <a class="auth-brand" href="#/"><img src="/logo.png" alt="" width="44" height="44"><span class="brand-text"><span class="brand-name">BitBlock</span><span class="brand-sub"><b>DeFi Tracker</b></span></span></a>
+    <a class="auth-brand" href="#/"><img src="/logo.svg" alt="" width="52" height="36"><span class="brand-text"><span class="brand-name">LUMERA</span><span class="brand-sub">DeFi Portfolio Tracker</span></span></a>
     <div class="card">
       ${signupOpen ? `<div class="segmented" id="authMode"><button type="button" data-mode="signin" class="${signup ? '' : 'on'}">Sign in</button><button type="button" data-mode="signup" class="${signup ? 'on' : ''}">Create account</button></div>` : ''}
       <h1>${signup ? 'Create your account' : 'Sign in'}</h1>
