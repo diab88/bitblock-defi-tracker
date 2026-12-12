@@ -23,7 +23,7 @@ const setSessionCookie = (req, res, token) => res.cookie(COOKIE, token, { ...coo
 const clearSessionCookie = (req, res) => res.clearCookie(COOKIE, cookieOptions(req));
 
 const who = (req) => ({ ip: req.ip || null, userAgent: req.get('user-agent') || null });
-export const publicUser = (u) => ({ id: u.id, username: u.username, plan: u.plan || 'basic', mustChangePassword: !!u.must_change_password, createdAt: u.created_at });
+export const publicUser = (u) => ({ id: u.id, username: u.username, firstName: u.first_name ?? null, lastName: u.last_name ?? null, email: u.email ?? null, plan: u.plan || 'basic', mustChangePassword: !!u.must_change_password, createdAt: u.created_at });
 
 // Requests that change something must come from this site's own pages. Browsers always send Origin on
 // cross-site POST/PUT/DELETE, so a page elsewhere can't use a signed-in customer's cookie to act for them.
@@ -51,7 +51,8 @@ export function authRoutes(app, { accounts, tenants }) {
     const { ip, userAgent } = who(req);
     if (accounts.recentSignups(ip) >= SIGNUPS_PER_IP) throw new HttpError(429, 'Too many new accounts from this network. Try again in an hour.');
     const { firstName, lastName, email } = req.body || {};
-    const user = await accounts.createUser({ username: req.body?.username, password: req.body?.password, details: { firstName, lastName, email }, requireDetails: true });
+    // Customers sign up with their email address; their username is made from it (see accounts.createUser).
+    const user = await accounts.createUser({ password: req.body?.password, details: { firstName, lastName, email }, requireDetails: true });
     tenants.get(user.id); // the customer's own, empty tracker
     accounts.log('signup', { user, ip, userAgent });
     setSessionCookie(req, res, accounts.createSession(user, { ip, userAgent }));
@@ -59,16 +60,18 @@ export function authRoutes(app, { accounts, tenants }) {
   }));
 
   app.post('/api/auth/login', wrap(async (req, res) => {
-    const username = normalizeUsername(req.body?.username).slice(0, 64);
+    // The email address; accounts without one (made by username before 3.5) sign in with their username.
+    const login = normalizeUsername(req.body?.login ?? req.body?.email ?? req.body?.username).slice(0, 254);
     const { ip, userAgent } = who(req);
-    if (!username || typeof req.body?.password !== 'string') throw new HttpError(400, 'Enter your username and password.');
-    const fails = accounts.recentFailures(username, ip);
+    if (!login || typeof req.body?.password !== 'string') throw new HttpError(400, 'Enter your email address and password.');
+    const account = accounts.userByLogin(login);
+    const fails = accounts.recentFailures(account?.username ?? login, ip);
     if (fails.user >= MAX_FAILS_PER_USER || fails.ip >= MAX_FAILS_PER_IP) throw new HttpError(429, 'Too many failed sign-ins. Wait 15 minutes and try again.');
-    const user = await accounts.checkLogin(username, req.body.password);
+    const user = await accounts.checkLogin(login, req.body.password);
     if (!user) {
-      // Linked to the account when the username exists, so the owner sees failed sign-ins per customer.
-      accounts.log('failed', { user: accounts.userByName(username) ?? null, username, ip, userAgent });
-      throw new HttpError(401, 'Wrong username or password.');
+      // Linked to the account when it exists, so the owner sees failed sign-ins per customer.
+      accounts.log('failed', { user: account ?? null, username: login, ip, userAgent });
+      throw new HttpError(401, 'Wrong email address or password.');
     }
     if (user.status !== 'active') {
       accounts.log('failed', { user, ip, userAgent });

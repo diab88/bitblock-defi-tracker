@@ -31,7 +31,7 @@ before(async () => {
   const id = (await admin.ok('GET', '/overview')).customers.find((c) => c.username === 'owner').id;
   await admin.ok('PUT', `/customers/${id}/plan`, { plan: 'pro' });
   owner = client(srv.base);
-  await owner.ok('POST', '/api/auth/login', { username: 'owner', password: temporaryPassword });
+  await owner.ok('POST', '/api/auth/login', { login: 'owner', password: temporaryPassword });
   await owner.ok('POST', '/api/auth/password', { current: temporaryPassword, next: OWNER_PASSWORD });
 });
 after(() => srv?.stop());

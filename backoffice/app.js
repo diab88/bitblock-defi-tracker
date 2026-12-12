@@ -106,10 +106,11 @@ function confirmModal(title, text, label, fn, danger = false) {
   openModal(`<div class="modal-body"><h2>${esc(title)}</h2><p>${esc(text)}</p></div>
     <div class="modal-foot"><button class="btn" data-cancel>Cancel</button><button class="btn primary${danger ? ' danger-fill' : ''}" type="submit">${esc(label)}</button></div>`, fn);
 }
-function showTempPassword(username, password, intro) {
+// `login` is what the customer signs in with: their email address, or the username of an account without one.
+function showTempPassword(login, password, intro) {
   openModal(`<div class="modal-body"><h2>One-time password</h2><p>${esc(intro)}</p>
       <div class="secret"><code>${esc(password)}</code><button type="button" class="btn sm" data-copy>Copy</button></div>
-      <p class="muted bo-note">Shown only now. Send it to ${esc(username)} privately. When they sign in with it (username “${esc(username)}”), they must choose their own password.</p></div>
+      <p class="muted bo-note">Shown only now. Send it to them privately. They sign in with “${esc(login)}” and this password, then choose their own password.</p></div>
     <div class="modal-foot"><button class="btn primary" type="submit">Done</button></div>`, async () => {});
   $('[data-copy]', modal).onclick = guard(async () => { await navigator.clipboard.writeText(password); toast('Copied'); });
 }
@@ -212,21 +213,28 @@ const head = (eyebrow, title, text, actions = '') => `<div class="page-head"><di
 const kpi = (label, value, sub, hero = false) => `<div class="card kpi${hero ? ' hero' : ''}"><div class="label">${label}</div><div class="value">${value}</div><div class="sub">${sub}</div></div>`;
 const addButton = '<button class="btn primary" data-add>+ Add customer</button>';
 const fullName = (c) => [c.firstName, c.lastName].filter(Boolean).join(' ');
-// First name, last name and email fields, filled with a customer's current values.
-const detailFields = (c = {}, hint = '') => `
-      <label>First name${hint}<input name="firstName" value="${esc(c.firstName || '')}" maxlength="60" autocomplete="off"></label>
-      <label>Last name${hint}<input name="lastName" value="${esc(c.lastName || '')}" maxlength="60" autocomplete="off"></label>
-      <label class="full">Email address${hint}<input name="email" type="email" value="${esc(c.email || '')}" maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false"></label>`;
+// How a customer is shown: their name, else their email address, else (older accounts) their username.
+const label = (c) => fullName(c) || c.email || c.username;
+// What they sign in with: the email address, or the username of an account made without one before 3.5.
+const loginOf = (c) => c.email || c.username;
+// First name, last name and email fields, filled with a customer's current values. The email address is needed
+// for new accounts and can't be removed once there: customers sign in with it.
+const detailFields = (c = {}, { optionalNames = false, emailRequired = !!c.email } = {}) => {
+  const opt = optionalNames ? ' <span class="hint">optional</span>' : '';
+  return `
+      <label>First name${opt}<input name="firstName" value="${esc(c.firstName || '')}" maxlength="60" autocomplete="off"></label>
+      <label>Last name${opt}<input name="lastName" value="${esc(c.lastName || '')}" maxlength="60" autocomplete="off"></label>
+      <label class="full">Email address <span class="hint">they sign in with it</span><input name="email" type="email" value="${esc(c.email || '')}" maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false"${emailRequired ? ' required' : ''}></label>`;
+};
 const details = (f) => ({ firstName: f.firstName, lastName: f.lastName, email: f.email });
 function bindAdd() {
   $$('[data-add]').forEach((b) => (b.onclick = () => openModal(`<div class="modal-body"><h2>Add customer</h2>
-      <p>You get a one-time password to send them. They choose their own password when they first sign in.</p><div class="form">
-      ${detailFields({}, ' <span class="hint">optional</span>')}
-      <label class="full">Username <span class="hint">3–32 characters: lowercase letters, digits, . _ -</span><input name="username" required maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label></div></div>
+      <p>You get a one-time password to send them. They sign in with their email address and choose their own password.</p><div class="form">
+      ${detailFields({}, { optionalNames: true, emailRequired: true })}</div></div>
     <div class="modal-foot"><button class="btn" data-cancel>Cancel</button><button class="btn primary" type="submit">Create account</button></div>`,
   async (f) => {
-    const r = await api('POST', 'customers', { username: f.username, ...details(f) });
-    setTimeout(() => showTempPassword(r.username, r.temporaryPassword, `Account “${r.username}” is ready.`));
+    const r = await api('POST', 'customers', details(f));
+    setTimeout(() => showTempPassword(r.email || r.username, r.temporaryPassword, `The account for “${r.email || r.username}” is ready.`));
     refresh();
   })));
 }
@@ -243,7 +251,7 @@ function renderOverview() {
   view.innerHTML = `${head('Back office', 'Overview', 'How customers use the tracker. You see counts and sign-in details, never their amounts or entries.', `<button class="btn" data-refresh>Refresh</button>${addButton}`)}
   ${attention.length ? `<section class="card bo-attention"><div class="card-head"><div><h2>Needs attention</h2><p>${d.attention.length} item(s)</p></div></div>
     <ul>${attention.map((x) => `<li><span class="tag ${x.kind === 'failed' || x.kind === 'disabled' ? 'bad' : 'warn'}">${esc(x.kind === 'failed' ? 'sign-ins' : x.kind === 'temporary' ? 'password' : x.kind)}</span>
-      <a href="#customers" data-open="${x.id}">${esc(x.username)}</a><span class="muted">${esc(x.text)}</span></li>`).join('')}</ul></section>` : ''}
+      <a href="#customers" data-open="${x.id}">${esc(x.email || x.username)}</a><span class="muted">${esc(x.text)}</span></li>`).join('')}</ul></section>` : ''}
   <section class="grid kpis bo-kpis">
     ${kpi('Customers', fmt(k.customers), `${k.pro} on Pro · ${k.disabled} disabled · ${k.temporary} with a one-time password`, true)}
     ${kpi('Active today', fmt(k.activeToday), `${k.active7d} in 7 days · ${k.active30d} in 30 days`)}
@@ -318,7 +326,7 @@ function renderCustomers() {
   const d = data;
   view.innerHTML = `${head('Back office', 'Customers', `${d.customers.length} account(s). Passwords are never shown or stored readably; a reset gives the customer a one-time password.`,
       `<a class="btn" href="api/customers.csv" download>Download CSV</a>${addButton}`)}
-    <div class="filters bo-filters"><input type="search" id="search" placeholder="Search name, username, email or IP address" value="${esc(search)}" aria-label="Search customers">
+    <div class="filters bo-filters"><input type="search" id="search" placeholder="Search name, email or IP address" value="${esc(search)}" aria-label="Search customers">
       <div class="segmented" id="filterSeg">${Object.entries(FILTERS).map(([v, [l, fn]]) => `<button data-v="${v}" class="${filter === v ? 'on' : ''}">${l} <span class="muted">${d.customers.filter(fn).length}</span></button>`).join('')}</div></div>
     <section class="card"><div class="table-wrap" id="customerTable"></div></section>`;
   const draw = () => {
@@ -328,8 +336,8 @@ function renderCustomers() {
     $('#customerTable').innerHTML = !list.length ? '<div class="empty"><p>No customers match.</p></div>'
       : `<table class="admin-table bo-table"><thead><tr><th>Customer</th><th>Last active</th><th>Last sign-in</th><th class="num">Sign-ins</th><th class="num">Days active</th><th class="num">Devices</th><th class="num">Positions</th><th class="num">Entries</th><th class="num">Storage</th><th></th></tr></thead><tbody>
       ${list.map((c) => { const u = c.usage; return `<tr data-id="${c.id}" tabindex="0">
-        <td class="wrap"><strong>${esc(c.username)}</strong>${fullName(c) ? ` <span class="bo-person">${esc(fullName(c))}</span>` : ''} ${statusTags(c)}
-          <span class="sub">${c.email ? `${esc(c.email)} · ` : '<span class="bo-missing">No name or email</span> · '}Joined ${day(c.createdAt)} · ${origin(c)}</span></td>
+        <td class="wrap"><strong>${esc(label(c))}</strong> ${statusTags(c)}
+          <span class="sub">${c.email ? (fullName(c) ? `${esc(c.email)} · ` : '') : `<span class="bo-missing">No email</span> · signs in as ${esc(c.username)} · `}Joined ${day(c.createdAt)} · ${origin(c)}</span></td>
         <td title="${esc(when(c.lastSeenAt))}">${ago(c.lastSeenAt)}</td>
         <td title="${esc(when(c.lastLoginAt))}">${ago(c.lastLoginAt)}<span class="sub">${esc(c.lastDevice || '')}${c.lastIp ? ` · ${esc(c.lastIp)}` : ''}</span></td>
         <td class="num">${c.logins30d}<span class="sub">${c.logins} in total${c.failedLogins30d ? ` · <span class="neg">${c.failedLogins30d} failed</span>` : ''}</span></td>
@@ -355,10 +363,10 @@ function renderCustomers() {
 async function openCustomer(id) {
   const r = await api('GET', `customers/${id}`).catch((e) => { toast(e.message, true); return null; });
   if (!r) return;
-  const c = r.customer, u = c.usage;
+  const c = r.customer, u = c.usage, who = label(c);
   drawerFor = id;
   const metric = (label, v) => `<div><div class="label">${label}</div><div class="v">${v}</div></div>`;
-  panel.innerHTML = `<div class="drawer-head"><div><div class="eyebrow">Customer</div><h2 id="drawerTitle" class="bo-drawer-title">${esc(c.username)} ${statusTags(c)}</h2>
+  panel.innerHTML = `<div class="drawer-head"><div><div class="eyebrow">Customer</div><h2 id="drawerTitle" class="bo-drawer-title">${esc(who)} ${statusTags(c)}</h2>
       <p class="muted">Joined ${esc(when(c.createdAt))} · ${origin(c)}</p></div><button class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
     <div class="actions bo-actions">
       <button class="btn" data-act="plan">${c.plan === 'pro' ? 'Switch to Basic' : 'Switch to Pro'}</button>
@@ -389,28 +397,28 @@ async function openCustomer(id) {
   const url = `customers/${c.id}`;
   const after = async (msg) => { if (msg) toast(msg); await refresh(); if (drawerFor === c.id) openCustomer(c.id); };
   const act = (name, fn) => { const b = $(`[data-act="${name}"]`, panel); if (b) b.onclick = guard(fn); };
-  act('reset', () => confirmModal('Reset password?', `${c.username} gets a new one-time password and is signed out everywhere. Their tracker isn’t changed.`, 'Reset password', async () => {
+  act('reset', () => confirmModal('Reset password?', `${who} gets a new one-time password and is signed out everywhere. Their tracker isn’t changed.`, 'Reset password', async () => {
     const x = await api('POST', `${url}/reset-password`);
-    setTimeout(() => showTempPassword(c.username, x.temporaryPassword, `New one-time password for “${c.username}”.`));
+    setTimeout(() => showTempPassword(loginOf(c), x.temporaryPassword, `New one-time password for “${who}”.`));
     after();
   }));
-  act('details', () => openModal(`<div class="modal-body"><h2>Name and email of “${esc(c.username)}”</h2>
-      <p>Leave a field empty to clear it.</p><div class="form">${detailFields(c)}</div></div>
+  act('details', () => openModal(`<div class="modal-body"><h2>Name and email of “${esc(who)}”</h2>
+      <p>Leave a name empty to clear it. The email address can be changed, not removed: it’s how they sign in.</p><div class="form">${detailFields(c)}</div></div>
     <div class="modal-foot"><button class="btn" data-cancel>Cancel</button><button class="btn primary" type="submit">Save</button></div>`,
   async (f) => { await api('PUT', `${url}/details`, details(f)); after('Details saved'); }));
   act('plan', () => (c.plan === 'pro'
-    ? confirmModal('Switch to Basic?', `${c.username} keeps their ${u?.portfolios ?? 1} portfolio(s) and everything in them, but can’t add more portfolios.`, 'Switch to Basic',
-      async () => { await api('PUT', `${url}/plan`, { plan: 'basic' }); after(`${c.username} is on Basic`); })
-    : confirmModal('Switch to Pro?', `${c.username} can add more portfolios with the + button next to their portfolio.`, 'Switch to Pro',
-      async () => { await api('PUT', `${url}/plan`, { plan: 'pro' }); after(`${c.username} is on Pro`); })));
-  act('signout', async () => { const x = await api('POST', `${url}/sign-out`); after(`Signed ${c.username} out of ${x.sessions} device(s)`); });
-  act('disable', () => confirmModal('Disable account?', `${c.username} is signed out and can’t sign in until you enable the account again. Their data is kept.`, 'Disable', async () => { await api('POST', `${url}/disable`); after('Account disabled'); }));
+    ? confirmModal('Switch to Basic?', `${who} keeps their ${u?.portfolios ?? 1} portfolio(s) and everything in them, but can’t add more portfolios.`, 'Switch to Basic',
+      async () => { await api('PUT', `${url}/plan`, { plan: 'basic' }); after(`${who} is on Basic`); })
+    : confirmModal('Switch to Pro?', `${who} can add more portfolios with the + button next to their portfolio.`, 'Switch to Pro',
+      async () => { await api('PUT', `${url}/plan`, { plan: 'pro' }); after(`${who} is on Pro`); })));
+  act('signout', async () => { const x = await api('POST', `${url}/sign-out`); after(`Signed ${who} out of ${x.sessions} device(s)`); });
+  act('disable', () => confirmModal('Disable account?', `${who} is signed out and can’t sign in until you enable the account again. Their data is kept.`, 'Disable', async () => { await api('POST', `${url}/disable`); after('Account disabled'); }));
   act('enable', async () => { await api('POST', `${url}/enable`); after('Account enabled'); });
-  act('delete', () => openModal(`<div class="modal-body"><h2>Delete “${esc(c.username)}”?</h2>
+  act('delete', () => openModal(`<div class="modal-body"><h2>Delete “${esc(who)}”?</h2>
       <p>This deletes the account and its whole tracker${u ? ` (${u.portfolios} portfolio(s), ${u.positions} position(s))` : ''}. It can’t be undone. Ask them to download a backup first if they might want their data.</p>
-      <div class="form"><label class="full">Type the username to confirm<input name="confirm" autocomplete="off" autocapitalize="none" spellcheck="false" required></label></div></div>
+      <div class="form"><label class="full"><span>Type ${c.email ? 'the email address' : 'the username'} <strong>${esc(loginOf(c))}</strong> to confirm</span><input name="confirm" autocomplete="off" autocapitalize="none" spellcheck="false" required></label></div></div>
     <div class="modal-foot"><button class="btn" data-cancel>Cancel</button><button class="btn primary danger-fill" type="submit">Delete for good</button></div>`,
-  async (f) => { await api('DELETE', url, { confirm: f.confirm.trim() }); closeDrawer(); toast(`Deleted ${c.username}`); refresh(); }));
+  async (f) => { await api('DELETE', url, { confirm: f.confirm.trim() }); closeDrawer(); toast(`Deleted ${who}`); refresh(); }));
   $$('[data-end]', panel).forEach((b) => (b.onclick = guard(async () => { await api('POST', `${url}/sessions/${b.dataset.end}/end`); after('Device signed out'); })));
 }
 
@@ -418,7 +426,7 @@ async function openCustomer(id) {
 function activityTable(rows, withAccount = true) {
   if (!rows.length) return '<div class="empty"><p>No activity.</p></div>';
   return `<div class="table-wrap"><table class="admin-table"><thead><tr><th>When</th>${withAccount ? '<th>Account</th>' : ''}<th>Event</th><th>IP address</th><th>Device</th></tr></thead><tbody>
-    ${rows.map((x) => `<tr><td title="${esc(when(x.at))}">${ago(x.at)}</td>${withAccount ? `<td>${x.user_id ? `<a href="#activity" data-open="${x.user_id}">${esc(x.username)}</a>` : esc(x.username || '—')}</td>` : ''}
+    ${rows.map((x) => `<tr><td title="${esc(when(x.at))}">${ago(x.at)}</td>${withAccount ? `<td>${x.user_id ? `<a href="#activity" data-open="${x.user_id}">${esc(x.email || x.username)}</a>` : esc(x.username || '—')}</td>` : ''}
       <td><span class="${BAD.has(x.kind) ? 'neg' : ''}">${esc(ACTIVITY[x.kind] || x.kind)}</span>${x.by_user ? `<span class="sub">by ${esc(x.by_user)}</span>` : ''}</td>
       <td>${esc(x.ip || '—')}</td><td title="${esc(x.user_agent || '')}">${esc(x.device || '—')}${x.by_user ? '<span class="sub">the admin’s, who did this</span>' : ''}</td></tr>`).join('')}</tbody></table></div>`;
 }
@@ -431,7 +439,7 @@ function renderActivity() {
     <section class="card" id="activityCard"></section>`;
   const draw = () => {
     const q = activitySearch.trim().toLowerCase();
-    const rows = d.activity.filter((x) => GROUPS[group](x.kind)).filter((x) => !q || (x.username || '').toLowerCase().includes(q) || (x.ip || '').includes(q));
+    const rows = d.activity.filter((x) => GROUPS[group](x.kind)).filter((x) => !q || [x.username, x.email].some((v) => (v || '').toLowerCase().includes(q)) || (x.ip || '').includes(q));
     $('#activityCard').innerHTML = activityTable(rows);
     $$('#activityCard [data-open]').forEach((a) => (a.onclick = (e) => { e.preventDefault(); openCustomer(Number(a.dataset.open)); }));
   };

@@ -6,7 +6,7 @@ Lumera is a DeFi portfolio tracker. It started as the web version of a DeFi stra
 journal and formulas, plus performance charts, a strategy × chain matrix and live USD prices.
 Everything about your positions is entered by hand: the app never reads a wallet, exchange or portfolio tracker.
 
-It serves several customers from one install. Each customer signs in with a username and password and gets their own
+It serves several customers from one install. Each customer signs in with their email address and password and gets their own
 tracker, stored in a separate SQLite file. One admin account manages them in a **back office** on a hidden address:
 accounts, sign-ins, devices and usage. It runs as a single Docker container with no separate database.
 
@@ -63,9 +63,12 @@ Your data is still there, but that app doesn't see it.
   *Create account*. Short links: `/signin` and `/signup`. When sign-ups are set to invite only, the landing page shows
   *Sign in* only. Nothing on these pages links to the back office.
 - **Customers** create an account on the sign-in page (when sign-ups are open) with their first name, last name, email
-  address, a username and a password. Or the admin adds them in the back office (name and email optional there) and
-  sends them a one-time password; they choose their own password at first sign-in. The app sends no email: the address
-  is stored for the admin, who sees it in the back office. It isn't verified.
+  address and a password, and sign in with the email address and password. Each email address has one account (any
+  capitals). Or the admin adds them in the back office by email address (the name is optional there) and sends them a
+  one-time password; they choose their own password at first sign-in. The app sends no email, and the address isn't
+  verified. Behind the scenes each account still has a username, made from the email address (`lena.fischer`, then
+  `lena.fischer2`…); customers never see it. Accounts made before 3.5 without an email address sign in with their
+  username until the admin adds one.
 - **Each tracker is separate:** every account has its own file, `DATA_DIR/tenants/u<id>.db`, holding its portfolios,
   wallets, positions, history and prices. Requests can only reach the signed-in account's file.
 - **The admin** is one account, separate from the customers: it has no tracker, signs in only in the back office, and
@@ -79,11 +82,11 @@ Your data is still there, but that app doesn't see it.
     positions and entries tracked, storage; daily activity and sign-ins by hour; device type, browser and operating
     system; how customers use the tracker; what they track (strategy, chain, protocol and currency names); and a
     *Needs attention* list (repeated failed sign-ins, unused one-time passwords, disabled or inactive accounts).
-  - **Customers:** each username with the customer's name and email address; search (name, username, email, IP
-    address) and filters, CSV download, add customer. Each customer opens with their details, sign-in history, days
+  - **Customers:** each customer's name and email address; search (name, email, username, IP address) and filters, CSV download, add customer. Each customer opens with their details, sign-in history, days
     active, usage counts, signed-in devices (with IP address, each can be signed out) and their own activity.
     Actions: switch between Basic and Pro (Pro can add portfolios), edit name and email, reset password, sign out
-    everywhere, disable/enable, delete (type the username to confirm). Accounts made before 3.2 have no name or email until the admin fills them in.
+    everywhere, disable/enable, delete (type the email address to confirm). The email address can be changed but not
+    removed. Accounts made before 3.2 have no name or email until the admin fills them in.
   - **Activity:** every sign-in, failed sign-in, account change and back-office sign-in, kept 90 days.
   - **Settings:** *Sign-ups open / Invite only*, the admin's password, the back office address, and moving the tracker
     from the single-user version into a customer account.
@@ -91,7 +94,7 @@ Your data is still there, but that app doesn't see it.
 - **Security:**
   - Passwords are stored as scrypt hashes; sessions are random tokens stored only as hashes. The cookie is HttpOnly,
     SameSite=Lax and Secure over HTTPS, and lasts 30 days from the last visit.
-  - After 8 wrong passwords for a username, or 40 from one IP address, sign-in is paused for 15 minutes.
+  - After 8 wrong passwords for an account, or 40 from one IP address, sign-in is paused for 15 minutes.
     New accounts are limited per IP address per hour. The back office allows 5 wrong passwords per IP address (12 in
     all) in 15 minutes; its sessions end after 12 hours without use.
   - Changes must come from the app's own pages (cross-site requests are refused). Security headers include a strict

@@ -81,7 +81,7 @@ function divergingColor(v, max) {
 }
 
 // ---------- state ----------
-let me = null; // the signed-in account: { id, username, role, mustChangePassword }
+let me = null; // the signed-in account: { id, username, firstName, lastName, email, plan, mustChangePassword }
 let meta = { chains: [], strategies: [], currencies: [], wallets: [], protocols: [] };
 const filters = { wallet: '', currency: '', status: '' };
 let matrixMetric = 'ret';
@@ -809,7 +809,7 @@ const LP_FEATURES = [
     'Fix any entry in place. Every edit and deletion is kept in the history and can be undone.'],
 ];
 const LP_STEPS = [
-  ['Create your account', 'Enter your name and email address, and pick a username and a password. No wallet, no API keys.',
+  ['Create your account', 'Enter your name, your email address and a password. No wallet, no API keys.',
     'Get your account', 'The operator sets it up and gives you a one-time password. You choose your own when you first sign in.'],
   ['Add your positions', 'Enter the deposit, date, currency, chain, strategy and wallet for each position.'],
   ['Update when you check', 'Record the current value, rewards and withdrawals. The dashboard does the math.'],
@@ -906,7 +906,7 @@ function renderLanding() {
 
     <section class="lp-band">
       <h2>${signupOpen ? 'Start your tracker' : 'Already have an account?'}</h2>
-      <p>${signupOpen ? 'Your name, your email address, a username and a password is all it takes.' : 'Sign in to open your tracker.'}</p>
+      <p>${signupOpen ? 'Your name, your email address and a password is all it takes.' : 'Sign in to open your tracker.'}</p>
       <div class="lp-cta">${join}</div>
     </section>
 
@@ -935,16 +935,17 @@ function renderAuth(mode = 'signin') {
       <form class="form" id="authForm">
         ${signup ? `<label>First name<input name="firstName" autocomplete="given-name" required maxlength="60"></label>
         <label>Last name<input name="lastName" autocomplete="family-name" required maxlength="60"></label>
-        <label class="full">Email address <span class="hint">seen only by the operator of this service</span>
-          <input name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" required maxlength="254"></label>` : ''}
-        <label class="full">Username${signup ? ' <span class="hint">3–32 characters: lowercase letters, digits, . _ -</span>' : ''}
-          <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="32"></label>
+        <label class="full">Email address <span class="hint">you sign in with it; seen only by the operator of this service</span>
+          <input name="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="254"></label>`
+    // Sign-in takes the email address; an account made with a username before 3.5 can type that here instead.
+    : `<label class="full">Email address
+          <input name="login" type="text" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="254"></label>`}
         <label class="full">Password${signup ? ' <span class="hint">at least 10 characters</span>' : ''}
           <input name="password" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" required ${signup ? 'minlength="10"' : ''}></label>
         ${signup ? '<label class="full">Repeat password<input name="password2" type="password" autocomplete="new-password" required></label>' : ''}
         <button class="btn primary block full" type="submit">${signup ? 'Create account' : 'Sign in'}</button>
       </form>
-      <p class="foot">${signup ? 'Your username can’t be changed later.' : 'Forgot your password? Ask the operator of this service to reset it.'}</p>
+      <p class="foot">${signup ? 'You’ll sign in with your email address and this password.' : 'Forgot your password? Ask the operator of this service to reset it.'}</p>
     </div>
     <a class="auth-back" href="#/">← Back to the home page</a></div>`;
   // Switching between the two forms keeps the address in step, unless it points at a tracker page to open next.
@@ -962,7 +963,7 @@ function renderAuth(mode = 'signin') {
     const btn = form.querySelector('[type=submit]');
     btn.disabled = true;
     try {
-      const res = await fetch(signup ? '/api/auth/signup' : '/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: f.username, password: f.password, ...(signup ? { firstName: f.firstName, lastName: f.lastName, email: f.email } : {}) }) });
+      const res = await fetch(signup ? '/api/auth/signup' : '/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(signup ? { firstName: f.firstName, lastName: f.lastName, email: f.email, password: f.password } : { login: f.login, password: f.password }) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       try { localStorage.removeItem('portfolio'); } catch {}
@@ -976,9 +977,13 @@ function renderAuth(mode = 'signin') {
 function renderAccount() {
   document.body.classList.remove('signed-out');
   $('#account').classList.remove('hidden');
-  $('#accountInitial').textContent = me.username[0];
-  $('#accountName').textContent = me.username;
-  $('#accountRole').textContent = 'Signed in';
+  // The customer's name, and the email address they sign in with (older accounts without one show the username).
+  const name = [me.firstName, me.lastName].filter(Boolean).join(' ') || me.email || me.username;
+  $('#accountInitial').textContent = name[0];
+  $('#accountName').textContent = name;
+  $('#accountName').title = name;
+  $('#accountRole').textContent = me.email && me.email !== name ? me.email : 'Signed in';
+  $('#accountRole').title = me.email || '';
 }
 
 // Change your password. `forced`: the account has a temporary password from the admin, and nothing else
@@ -989,7 +994,7 @@ function openPasswordForm(forced = false) {
   openModal(`<div class="modal-body"><h2>${forced ? 'Choose your own password' : 'Change password'}</h2>
       <p>${forced ? 'Your account has a one-time password from the operator. Choose your own to continue.' : 'Your other devices will be signed out.'}</p>
       <div class="form">
-        <input name="username" value="${esc(me?.username || '')}" autocomplete="username" class="hidden" readonly tabindex="-1">
+        <input name="username" value="${esc(me?.email || me?.username || '')}" autocomplete="username" class="hidden" readonly tabindex="-1">
         <label class="full">${forced ? 'Temporary password' : 'Current password'}<input name="current" type="password" autocomplete="current-password" required></label>
         <label class="full">New password <span class="hint">at least 10 characters</span><input name="next" type="password" autocomplete="new-password" minlength="10" required></label>
         <label class="full">Repeat new password<input name="next2" type="password" autocomplete="new-password" required></label></div></div>

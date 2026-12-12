@@ -236,10 +236,10 @@ export function backofficeRoutes(app, { accounts, tenants, adminPath, legacyDb, 
     const attention = [];
     for (const c of customers) {
       if (c.failedLogins30d >= 3 && a.prepare("SELECT 1 FROM activity WHERE kind = 'failed' AND user_id = ? AND at > datetime('now', '-1 day')").get(c.id)) {
-        attention.push({ id: c.id, username: c.username, kind: 'failed', text: `${c.failedLogins30d} failed sign-ins in 30 days, some in the last 24 h` });
+        attention.push({ id: c.id, username: c.username, email: c.email, kind: 'failed', text: `${c.failedLogins30d} failed sign-ins in 30 days, some in the last 24 h` });
       }
-      if (c.mustChangePassword) attention.push({ id: c.id, username: c.username, kind: 'temporary', text: 'Has not replaced the one-time password yet' });
-      if (c.status === 'disabled') attention.push({ id: c.id, username: c.username, kind: 'disabled', text: 'Account is disabled' });
+      if (c.mustChangePassword) attention.push({ id: c.id, username: c.username, email: c.email, kind: 'temporary', text: 'Has not replaced the one-time password yet' });
+      if (c.status === 'disabled') attention.push({ id: c.id, username: c.username, email: c.email, kind: 'disabled', text: 'Account is disabled' });
       // Inactive: not seen for 30 days, or never signed in a week after the account was made. An account still on
       // its one-time password is already listed above.
       else if (!c.mustChangePassword && (c.lastSeenAt ? c.lastSeenAt < daysAgo(30) : c.createdAt < daysAgo(7))) {
@@ -264,7 +264,8 @@ export function backofficeRoutes(app, { accounts, tenants, adminPath, legacyDb, 
       },
       insights: { strategies: top(tallies.strategy), chains: top(tallies.chain), protocols: top(tallies.protocol), currencies: top(tallies.currency) },
       attention,
-      activity: a.prepare('SELECT id, at, user_id, username, kind, ip, user_agent, by_user FROM activity ORDER BY id DESC LIMIT 500').all()
+      activity: a.prepare(`SELECT x.id, x.at, x.user_id, x.username, u.email, x.kind, x.ip, x.user_agent, x.by_user
+          FROM activity x LEFT JOIN users u ON u.id = x.user_id ORDER BY x.id DESC LIMIT 500`).all()
         .map((x) => ({ ...x, device: x.user_agent ? deviceLabel(x.user_agent) : null })),
       settings: { signupOpen: accounts.getSetting('signup', process.env.SIGNUP === 'closed' ? 'closed' : 'open') === 'open' },
       legacy: legacyInfo(),
@@ -310,14 +311,15 @@ export function backofficeRoutes(app, { accounts, tenants, adminPath, legacyDb, 
   });
 
   // ---------- managing customers ----------
-  // New customer with a one-time password; they choose their own at first sign-in.
+  // New customer with a one-time password; they sign in with their email address and choose their own password.
+  // (A username instead of an email still works, for API use; that customer then signs in with the username.)
   r.post('/api/customers', wrap(async (req, res) => {
     const password = temporaryPassword();
     const { firstName, lastName, email } = req.body || {};
     const user = await accounts.createUser({ username: req.body?.username, password, createdBy: 'admin', mustChange: true, details: { firstName, lastName, email } });
     tenants.get(user.id);
     accounts.log('created', { user, ...by(req) });
-    res.status(201).json({ username: user.username, temporaryPassword: password });
+    res.status(201).json({ username: user.username, email: user.email, temporaryPassword: password });
   }));
 
   // Corrects or fills in a customer's name and email address.
@@ -377,10 +379,12 @@ export function backofficeRoutes(app, { accounts, tenants, adminPath, legacyDb, 
     res.json({ ok: true });
   });
 
-  // Deletes the account and its whole tracker. The username must be typed to confirm.
+  // Deletes the account and its whole tracker. The email address (or, for an account without one, the username)
+  // must be typed to confirm.
   r.delete('/api/customers/:id', (req, res) => {
     const u = target(req);
-    if (req.body?.confirm !== u.username) throw new HttpError(400, `Type the username “${u.username}” to confirm.`);
+    const typed = typeof req.body?.confirm === 'string' ? req.body.confirm.trim().toLowerCase() : '';
+    if (!typed || typed !== (u.email || u.username)) throw new HttpError(400, `Type ${u.email ? 'the email address' : 'the username'} “${u.email || u.username}” to confirm.`);
     accounts.log('deleted', { user: u, ...by(req) });
     tenants.remove(u.id);
     a.prepare('DELETE FROM users WHERE id = ?').run(u.id);

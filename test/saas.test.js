@@ -13,9 +13,10 @@ before(async () => {
 });
 after(() => srv?.stop());
 
+// Signs up <name>@example.com; the account's username is made from the email address, so it is <name> too.
 const signup = async (username, password = `${username}-password-1`) => {
   const c = client(srv.base);
-  await c.ok('POST', '/api/auth/signup', { username, password, ...person(username) });
+  await c.ok('POST', '/api/auth/signup', { password, ...person(username) });
   return c;
 };
 // Switches an account to Pro as the back office does (that route is tested below), for tests that run before the
@@ -37,14 +38,21 @@ test('without signing in, the page loads but no data does', async () => {
   assert.deepEqual(await anon.ok('GET', '/api/auth/me'), { user: null, signupOpen: true });
 });
 
-test('sign-up checks the username and password', async () => {
+test('sign-up takes an email address and a password; each email address has one account', async () => {
   const c = client(srv.base);
-  assert.equal((await c.call('POST', '/api/auth/signup', { ...person('ab'), username: 'ab', password: 'long-enough-pw' })).status, 400);
-  assert.equal((await c.call('POST', '/api/auth/signup', { ...person('has space'), username: 'has space', password: 'long-enough-pw' })).status, 400);
-  assert.equal((await c.call('POST', '/api/auth/signup', { ...person('shorty'), username: 'shorty', password: 'short' })).status, 400);
-  await c.ok('POST', '/api/auth/signup', { ...person('Carol'), username: 'Carol', password: 'carol-password-1' });
-  assert.equal((await c.ok('GET', '/api/auth/me')).user.username, 'carol'); // usernames are lowercase
-  assert.equal((await client(srv.base).call('POST', '/api/auth/signup', { ...person('CAROL'), username: 'CAROL', password: 'other-password-1' })).status, 409);
+  assert.equal((await c.call('POST', '/api/auth/signup', { ...person('shorty'), password: 'short' })).status, 400);
+  await c.ok('POST', '/api/auth/signup', { ...person('Carol'), password: 'carol-password-1' });
+  const me = (await c.ok('GET', '/api/auth/me')).user;
+  assert.deepEqual([me.email, me.username, me.firstName], ['carol@example.com', 'carol', 'Test']); // emails are lowercase
+  const again = await client(srv.base).call('POST', '/api/auth/signup', { ...person('CAROL'), password: 'other-password-1' });
+  assert.equal(again.status, 409);
+  assert.match(again.data.error, /already exists/);
+  // The username is made from the address and never shown to the customer; it doesn't have to be free beforehand.
+  const other = client(srv.base);
+  await other.ok('POST', '/api/auth/signup', { ...person('x'), email: 'Carol@Other.org', password: 'carol-password-2' });
+  assert.equal((await other.ok('GET', '/api/auth/me')).user.username, 'carol2');
+  await other.ok('POST', '/api/auth/signup', { ...person('x'), email: 'a+b@mail.example', password: 'ab-password-12' });
+  assert.equal((await other.ok('GET', '/api/auth/me')).user.username, 'userab');
 });
 
 test('the session cookie is HttpOnly and SameSite, and the password is not stored readably', async () => {
@@ -96,9 +104,12 @@ test('each customer has their own tracker: nothing of one is visible or changeab
 
 test('signing in and out; wrong passwords are refused and limited', async () => {
   const c = client(srv.base);
-  assert.equal((await c.call('POST', '/api/auth/login', { username: 'alice', password: 'not-her-password' })).status, 401);
-  assert.equal((await c.call('POST', '/api/auth/login', { username: 'nobody-here', password: 'whatever-123' })).status, 401);
-  await c.ok('POST', '/api/auth/login', { username: 'ALICE', password: 'alice-password-1' });
+  const wrong = await c.call('POST', '/api/auth/login', { login: 'alice@example.com', password: 'not-her-password' });
+  assert.equal(wrong.status, 401);
+  assert.equal(wrong.data.error, 'Wrong email address or password.');
+  assert.equal((await c.call('POST', '/api/auth/login', { login: 'nobody@example.com', password: 'whatever-123' })).status, 401);
+  assert.equal((await c.call('POST', '/api/auth/login', { login: '', password: 'whatever-123' })).status, 400);
+  await c.ok('POST', '/api/auth/login', { login: ' ALICE@Example.com ', password: 'alice-password-1' });
   assert.equal((await c.ok('GET', '/api/positions')).length, 1);
   const cookie = c.cookie;
   await c.ok('POST', '/api/auth/logout');
@@ -109,26 +120,26 @@ test('signing in and out; wrong passwords are refused and limited', async () => 
   // After 8 wrong passwords in 15 minutes the username is locked out, even with the right password.
   await signup('dave');
   const attacker = client(srv.base);
-  for (let i = 0; i < 8; i++) assert.equal((await attacker.call('POST', '/api/auth/login', { username: 'dave', password: `guess-${i}-xxxx` })).status, 401);
-  assert.equal((await attacker.call('POST', '/api/auth/login', { username: 'dave', password: 'dave-password-1' })).status, 429);
+  for (let i = 0; i < 8; i++) assert.equal((await attacker.call('POST', '/api/auth/login', { login: 'dave@example.com', password: `guess-${i}-xxxx` })).status, 401);
+  assert.equal((await attacker.call('POST', '/api/auth/login', { login: 'dave@example.com', password: 'dave-password-1' })).status, 429);
 });
 
 test('changing your password signs out your other devices', async () => {
   const phone = await signup('erin');
   const laptop = client(srv.base);
-  await laptop.ok('POST', '/api/auth/login', { username: 'erin', password: 'erin-password-1' });
+  await laptop.ok('POST', '/api/auth/login', { login: 'erin@example.com', password: 'erin-password-1' });
   assert.equal((await phone.call('POST', '/api/auth/password', { current: 'wrong-password', next: 'erin-new-password' })).status, 400);
   assert.equal((await phone.call('POST', '/api/auth/password', { current: 'erin-password-1', next: 'short' })).status, 400);
   await phone.ok('POST', '/api/auth/password', { current: 'erin-password-1', next: 'erin-new-password' });
   assert.equal((await phone.call('GET', '/api/positions')).status, 200);
   assert.equal((await laptop.call('GET', '/api/positions')).status, 401);
-  assert.equal((await client(srv.base).call('POST', '/api/auth/login', { username: 'erin', password: 'erin-password-1' })).status, 401);
-  await client(srv.base).ok('POST', '/api/auth/login', { username: 'erin', password: 'erin-new-password' });
+  assert.equal((await client(srv.base).call('POST', '/api/auth/login', { login: 'erin@example.com', password: 'erin-password-1' })).status, 401);
+  await client(srv.base).ok('POST', '/api/auth/login', { login: 'erin@example.com', password: 'erin-new-password' });
 });
 
 test('requests from other websites are refused', async () => {
   const alice = client(srv.base);
-  await alice.ok('POST', '/api/auth/login', { username: 'alice', password: 'alice-password-1' });
+  await alice.ok('POST', '/api/auth/login', { login: 'alice@example.com', password: 'alice-password-1' });
   const r = await alice.call('POST', '/api/wallets', { name: 'from evil' }, null, { origin: 'https://evil.example' });
   assert.equal(r.status, 403);
   assert.ok(!(await alice.ok('GET', '/api/wallets')).some((w) => w.name === 'from evil'));
@@ -194,14 +205,16 @@ test('the back office has its own address; the admin chooses the password at the
 test('only the admin signs in to the back office, and only there; there is no second admin', async () => {
   // A customer can't sign in to the back office, and their cookie doesn't open it.
   const alice = client(srv.base);
-  await alice.ok('POST', '/api/auth/login', { username: 'alice', password: 'alice-password-1' });
+  await alice.ok('POST', '/api/auth/login', { login: 'alice@example.com', password: 'alice-password-1' });
   assert.equal((await client(srv.base, `/${BACK_OFFICE}/api`).call('POST', '/login', { username: 'alice', password: 'alice-password-1' })).status, 401);
   assert.equal((await fetch(office('/api/overview'), { headers: { cookie: alice.cookie } })).status, 401);
   assert.equal((await alice.call('GET', '/api/admin/overview')).status, 404);
   // The admin can't sign in on the customer pages, has no tracker, and its name can't be taken by a customer.
   assert.equal((await client(srv.base).call('POST', '/api/auth/login', ADMIN)).status, 401);
   assert.equal((await fetch(`${srv.base}/api/positions`, { headers: { cookie: `bb_admin=${admin.jar.bb_admin}` } })).status, 401);
-  assert.equal((await client(srv.base).call('POST', '/api/auth/signup', { ...person('diablo_defi'), username: 'diablo_defi', password: 'customer-password' })).status, 409);
+  const lookalike = client(srv.base);
+  await lookalike.ok('POST', '/api/auth/signup', { ...person('diablo_defi'), password: 'customer-password' });
+  assert.equal((await lookalike.ok('GET', '/api/auth/me')).user.username, 'diablo_defi2');
   // Accounts added in the back office are always customers.
   const { username, temporaryPassword } = await admin.ok('POST', '/customers', { username: 'ivan', role: 'admin' });
   assert.equal(username, 'ivan');
@@ -251,9 +264,9 @@ test('the back office shows customers, sign-ins, devices and usage counts, never
 test('one customer in detail: their devices, which can be signed out one at a time', async () => {
   const id = (await admin.ok('GET', '/overview')).customers.find((c) => c.username === 'bob').id;
   const laptop = client(srv.base);
-  await laptop.ok('POST', '/api/auth/login', { username: 'bob', password: 'bob-password-1' }, null, { 'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15' });
+  await laptop.ok('POST', '/api/auth/login', { login: 'bob@example.com', password: 'bob-password-1' }, null, { 'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15' });
   const phone = client(srv.base);
-  await phone.ok('POST', '/api/auth/login', { username: 'bob', password: 'bob-password-1' }, null, { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1' });
+  await phone.ok('POST', '/api/auth/login', { login: 'bob@example.com', password: 'bob-password-1' }, null, { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1' });
   const d = await admin.ok('GET', `/customers/${id}`);
   assert.equal(d.customer.username, 'bob');
   assert.ok(d.sessions.some((s) => s.device === 'Safari · iOS · Mobile'));
@@ -267,22 +280,24 @@ test('one customer in detail: their devices, which can be signed out one at a ti
   assert.equal((await admin.call('GET', '/customers/99999')).status, 404);
 });
 
-test('the admin adds a customer; it starts with a one-time password that must be replaced', async () => {
-  const { username, temporaryPassword } = await admin.ok('POST', '/customers', { username: 'frank' });
-  assert.equal(username, 'frank');
+test('the admin adds a customer by email; it starts with a one-time password that must be replaced', async () => {
+  assert.equal((await admin.call('POST', '/customers', { firstName: 'Frank' })).status, 400); // the email is needed
+  const { username, email, temporaryPassword } = await admin.ok('POST', '/customers', { email: 'Frank@Example.com' });
+  assert.deepEqual([username, email], ['frank', 'frank@example.com']);
   const frank = client(srv.base);
-  await frank.ok('POST', '/api/auth/login', { username: 'frank', password: temporaryPassword });
+  await frank.ok('POST', '/api/auth/login', { login: 'frank@example.com', password: temporaryPassword });
   const blocked = await frank.call('GET', '/api/positions');
   assert.equal(blocked.status, 403);
   assert.equal(blocked.data.code, 'must_change_password');
   await frank.ok('POST', '/api/auth/password', { current: temporaryPassword, next: 'frank-own-password' });
   assert.deepEqual(await frank.ok('GET', '/api/positions'), []);
-  assert.equal((await admin.call('POST', '/customers', { username: 'frank' })).status, 409);
+  assert.equal((await admin.call('POST', '/customers', { email: 'frank@example.com' })).status, 409);
+  assert.equal((await client(srv.base).call('POST', '/api/auth/signup', { ...person('frank'), password: 'frank-password-2' })).status, 409);
 });
 
 test('sign-up asks for first name, last name and email address', async () => {
   const c = client(srv.base);
-  const base = { username: 'hanna', password: 'hanna-password-1', firstName: 'Hanna', lastName: 'Berg', email: 'hanna@example.com' };
+  const base = { password: 'hanna-password-1', firstName: 'Hanna', lastName: 'Berg', email: 'hanna@example.com' };
   for (const [field, value, message] of [['firstName', '', /first name/], ['lastName', '  ', /last name/], ['email', undefined, /email address/],
     ['email', 'not-an-email', /valid email/], ['email', 'hanna@localhost', /valid email/], ['firstName', 'x'.repeat(61), /at most 60/]]) {
     const r = await c.call('POST', '/api/auth/signup', { ...base, [field]: value });
@@ -291,16 +306,17 @@ test('sign-up asks for first name, last name and email address', async () => {
   }
   await c.ok('POST', '/api/auth/signup', { ...base, firstName: '  Hanna  Maria ', email: ' Hanna.Berg@Example.COM ' });
 
-  // The back office shows them next to the username, cleaned up.
-  const hanna = (await admin.ok('GET', '/overview')).customers.find((x) => x.username === 'hanna');
+  // The back office shows them, cleaned up, and she signs in with the address in any capitals.
+  const hanna = (await admin.ok('GET', '/overview')).customers.find((x) => x.email === 'hanna.berg@example.com');
   assert.deepEqual([hanna.firstName, hanna.lastName, hanna.email], ['Hanna Maria', 'Berg', 'hanna.berg@example.com']);
   const detail = await admin.ok('GET', `/customers/${hanna.id}`);
   assert.equal(detail.customer.email, 'hanna.berg@example.com');
+  await client(srv.base).ok('POST', '/api/auth/login', { login: 'HANNA.BERG@example.com', password: 'hanna-password-1' });
 });
 
 test('the admin adds name and email when creating a customer, and corrects them later', async () => {
   await admin.ok('POST', '/customers', { username: 'nadia', firstName: 'Nadia', lastName: 'Petrova', email: 'nadia@example.com' });
-  await admin.ok('POST', '/customers', { username: 'jules' }); // name and email are optional here
+  await admin.ok('POST', '/customers', { username: 'jules' }); // still possible through the API: signs in with the username
   let list = (await admin.ok('GET', '/overview')).customers;
   const nadia = list.find((x) => x.username === 'nadia');
   const jules = list.find((x) => x.username === 'jules');
@@ -310,9 +326,12 @@ test('the admin adds name and email when creating a customer, and corrects them 
   const r = await admin.ok('PUT', `/customers/${jules.id}/details`, { firstName: '=SUM(A1)', lastName: 'Verne', email: 'Jules@Example.com' });
   assert.equal(r.customer.email, 'jules@example.com');
   assert.equal((await admin.call('PUT', `/customers/${jules.id}/details`, { email: 'nope' })).status, 400);
-  await admin.ok('PUT', `/customers/${nadia.id}/details`, { firstName: 'Nadia', lastName: '', email: '' }); // empty clears
+  // An email address can be changed, not removed (it is how they sign in), and can't be another account's.
+  assert.equal((await admin.call('PUT', `/customers/${nadia.id}/details`, { firstName: 'Nadia', email: '' })).status, 400);
+  assert.equal((await admin.call('PUT', `/customers/${nadia.id}/details`, { firstName: 'Nadia', email: 'JULES@example.com' })).status, 409);
+  await admin.ok('PUT', `/customers/${nadia.id}/details`, { firstName: 'Nadia', lastName: '', email: 'nadia.p@example.com' }); // empty clears
   list = (await admin.ok('GET', '/overview')).customers;
-  assert.deepEqual(['firstName', 'lastName', 'email'].map((k) => list.find((x) => x.username === 'nadia')[k]), ['Nadia', null, null]);
+  assert.deepEqual(['firstName', 'lastName', 'email'].map((k) => list.find((x) => x.username === 'nadia')[k]), ['Nadia', null, 'nadia.p@example.com']);
   assert.ok((await admin.ok('GET', `/customers/${jules.id}`)).activity.some((a) => a.kind === 'details_changed' && a.by_user === 'Diablo_Defi'));
 
   // The CSV has the columns; a name that looks like a formula stays text in spreadsheet programs.
@@ -363,21 +382,21 @@ test('new accounts are on Basic with one portfolio; adding portfolios is for Pro
 test('the admin resets a password, signs a customer out, disables and enables an account', async () => {
   const id = (await admin.ok('GET', '/overview')).customers.find((c) => c.username === 'alice').id;
   const alice = client(srv.base);
-  await alice.ok('POST', '/api/auth/login', { username: 'alice', password: 'alice-password-1' });
+  await alice.ok('POST', '/api/auth/login', { login: 'alice@example.com', password: 'alice-password-1' });
 
   await admin.ok('POST', `/customers/${id}/sign-out`);
   assert.equal((await alice.call('GET', '/api/positions')).status, 401);
 
   await admin.ok('POST', `/customers/${id}/disable`);
-  const refused = await alice.call('POST', '/api/auth/login', { username: 'alice', password: 'alice-password-1' });
+  const refused = await alice.call('POST', '/api/auth/login', { login: 'alice@example.com', password: 'alice-password-1' });
   assert.equal(refused.status, 403);
   await admin.ok('POST', `/customers/${id}/enable`);
-  await alice.ok('POST', '/api/auth/login', { username: 'alice', password: 'alice-password-1' });
+  await alice.ok('POST', '/api/auth/login', { login: 'alice@example.com', password: 'alice-password-1' });
 
   const { temporaryPassword } = await admin.ok('POST', `/customers/${id}/reset-password`);
   assert.equal((await alice.call('GET', '/api/positions')).status, 401); // reset signs her out
-  assert.equal((await alice.call('POST', '/api/auth/login', { username: 'alice', password: 'alice-password-1' })).status, 401);
-  await alice.ok('POST', '/api/auth/login', { username: 'alice', password: temporaryPassword });
+  assert.equal((await alice.call('POST', '/api/auth/login', { login: 'alice@example.com', password: 'alice-password-1' })).status, 401);
+  await alice.ok('POST', '/api/auth/login', { login: 'alice@example.com', password: temporaryPassword });
   await alice.ok('POST', '/api/auth/password', { current: temporaryPassword, next: 'alice-password-2' });
   assert.equal((await alice.ok('GET', '/api/positions'))[0].protocol, 'SecretProtocol'); // her data is untouched
 });
@@ -390,18 +409,19 @@ test('closing sign-ups leaves only accounts the admin adds', async () => {
   await signup('gina');
 });
 
-test('deleting an account removes it and its whole tracker, after typing the username', async () => {
+test('deleting an account removes it and its whole tracker, after typing the email address', async () => {
   const hank = await signup('hank');
   await hank.ok('POST', '/api/positions', position);
   const { id } = (await admin.ok('GET', '/overview')).customers.find((c) => c.username === 'hank');
   const file = path.join(srv.dir, 'tenants', `u${id}.db`);
   assert.ok(fs.existsSync(file));
   assert.equal((await admin.call('DELETE', `/customers/${id}`, { confirm: 'wrong' })).status, 400);
-  await admin.ok('DELETE', `/customers/${id}`, { confirm: 'hank' });
+  assert.equal((await admin.call('DELETE', `/customers/${id}`, { confirm: 'hank' })).status, 400);
+  await admin.ok('DELETE', `/customers/${id}`, { confirm: ' Hank@Example.com ' });
   assert.ok(!fs.existsSync(file));
   assert.equal((await hank.call('GET', '/api/positions')).status, 401);
-  assert.equal((await client(srv.base).call('POST', '/api/auth/login', { username: 'hank', password: 'hank-password-1' })).status, 401);
-  // The username is free again, and a new account with it starts empty.
+  assert.equal((await client(srv.base).call('POST', '/api/auth/login', { login: 'hank@example.com', password: 'hank-password-1' })).status, 401);
+  // The email address is free again, and a new account with it starts empty.
   const again = await signup('hank', 'hank-password-2');
   assert.deepEqual(await again.ok('GET', '/api/positions'), []);
   assert.ok((await admin.ok('GET', '/overview')).activity.some((e) => e.kind === 'deleted' && e.username === 'hank' && e.by_user === 'Diablo_Defi'));
@@ -444,8 +464,36 @@ test('accounts made before 3.2 keep working, with an empty name and email', asyn
     const bo = await adminClient(s.base);
     const old = (await bo.ok('GET', '/overview')).customers.find((x) => x.username === 'oldtimer');
     assert.deepEqual([old.firstName, old.lastName, old.email, old.plan], [null, null, null, 'basic']);
+    // Without an email address it signs in with its username; once the admin adds one, with the address.
+    const { temporaryPassword } = await bo.ok('POST', `/customers/${old.id}/reset-password`);
+    await client(s.base).ok('POST', '/api/auth/login', { login: 'OldTimer', password: temporaryPassword });
     await bo.ok('PUT', `/customers/${old.id}/details`, { firstName: 'Olga', lastName: 'Old', email: 'olga@example.com' });
     assert.equal((await bo.ok('GET', `/customers/${old.id}`)).customer.email, 'olga@example.com');
+    await client(s.base).ok('POST', '/api/auth/login', { login: 'olga@example.com', password: temporaryPassword });
+  } finally { s.stop(); }
+});
+
+test('accounts from 3.2–3.4 that share an email address still start, and sign in with their username', async () => {
+  const seed = (dir) => {
+    const db = new DatabaseSync(path.join(dir, 'accounts.db'));
+    db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'customer', status TEXT NOT NULL DEFAULT 'active', must_change_password INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT NOT NULL DEFAULT 'signup', created_at TEXT NOT NULL DEFAULT (datetime('now')), last_login_at TEXT, last_seen_at TEXT,
+      login_count INTEGER NOT NULL DEFAULT 0, first_name TEXT, last_name TEXT, email TEXT)`);
+    for (const u of ['twin1', 'twin2']) db.prepare('INSERT INTO users (username, password_hash, email) VALUES (?, ?, ?)').run(u, 'scrypt$x', 'twins@example.com');
+    db.close();
+  };
+  const s = await startServer({ seed });
+  try {
+    assert.match(s.output(), /share an email address/);
+    const bo = await adminClient(s.base);
+    const twin2 = (await bo.ok('GET', '/overview')).customers.find((x) => x.username === 'twin2');
+    const { temporaryPassword } = await bo.ok('POST', `/customers/${twin2.id}/reset-password`);
+    const c = client(s.base);
+    await c.ok('POST', '/api/auth/login', { login: 'twin2', password: temporaryPassword });
+    assert.equal((await c.ok('GET', '/api/auth/me')).user.username, 'twin2');
+    await bo.ok('PUT', `/customers/${twin2.id}/details`, { email: 'twin2@example.com' });
+    await client(s.base).ok('POST', '/api/auth/login', { login: 'twin2@example.com', password: temporaryPassword });
   } finally { s.stop(); }
 });
 

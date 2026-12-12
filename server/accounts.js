@@ -153,9 +153,16 @@ export function openAccounts(file) {
   // Plan (since 3.4): every account starts on Basic, with one portfolio; the admin switches an account to Pro,
   // which can add more portfolios.
   if (!userColumns.has('plan')) db.exec("ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'basic' CHECK (plan IN ('basic', 'pro'))");
+  // Customers sign in with their email address (since 3.5), so an email belongs to one account. Should older
+  // accounts share one, they keep signing in with their username until the admin gives each its own address.
+  try { db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email) WHERE email IS NOT NULL'); }
+  catch { console.warn('Some accounts share an email address. Give each its own in the back office; until then they sign in with their username.'); }
 
   const userById = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   const userByName = (u) => db.prepare('SELECT * FROM users WHERE username = ?').get(normalizeUsername(u));
+  const userByEmail = (e) => db.prepare('SELECT * FROM users WHERE email = ? ORDER BY id').get(normalizeUsername(e));
+  // What a customer types to sign in: their email address, or the username of an account that has none.
+  const userByLogin = (login) => (normalizeUsername(login).includes('@') ? userByEmail(login) : userByName(login));
   const log = (kind, { user = null, username, ip = null, userAgent = null, by = null } = {}) =>
     db.prepare('INSERT INTO activity (user_id, username, kind, ip, user_agent, by_user) VALUES (?, ?, ?, ?, ?, ?)')
       .run(user?.id ?? null, user?.username ?? normalizeUsername(username) ?? '', kind, ip, userAgent ? String(userAgent).slice(0, 300) : null, by);
@@ -168,12 +175,24 @@ export function openAccounts(file) {
     return !!a && typeof name === 'string' && name.trim().toLowerCase() === a.username.toLowerCase();
   };
   const clip = (ua) => (ua ? String(ua).slice(0, 300) : null);
+  // Accounts still have a username, used inside the app and in the back office. Customers who sign up with their
+  // email never see it: it is made from the part of the address before the @ (lena.fischer, then lena.fischer2…).
+  const usernameFor = (email) => {
+    let base = email.split('@')[0].toLowerCase().replace(/[^a-z0-9._-]+/g, '').replace(/^[._-]+/, '').slice(0, 28);
+    if (base.length < 3) base = `user${base}`;
+    for (let i = 1; ; i++) {
+      const u = i === 1 ? base : `${base}${i}`;
+      if (!userByName(u) && !isAdminName(u)) return u;
+    }
+  };
 
   return {
     db,
     formerAdmins,
     userById,
     userByName,
+    userByEmail,
+    userByLogin,
     log,
     // Failed sign-ins in the last 15 minutes for this username and for this IP address (brute-force limit).
     recentFailures: (username, ip) => ({
@@ -182,23 +201,30 @@ export function openAccounts(file) {
     }),
     recentSignups: (ip) => (ip ? countSince("kind = 'signup' AND ip = ?", 60, ip) : 0),
 
-    // details: first name, last name and email; requireDetails makes all three compulsory (sign-up).
+    // details: first name, last name and email; requireDetails makes all three compulsory (sign-up). Without a
+    // username, the email address is needed (it is how the customer signs in) and the username is made from it.
     async createUser({ username, password, role = 'customer', createdBy = 'signup', mustChange = false, details = {}, requireDetails = false }) {
-      const u = normalizeUsername(username);
       const d = cleanDetails(details, { required: requireDetails });
-      const problem = d.error || checkUsername(u) || checkPassword(password);
+      const given = normalizeUsername(username);
+      const problem = d.error || (given ? checkUsername(given) : !d.email && 'Enter the email address.') || checkPassword(password);
       if (problem) { const e = new Error(problem); e.status = 400; throw e; }
-      if (userByName(u) || isAdminName(u)) { const e = new Error('That username is taken.'); e.status = 409; throw e; }
+      if (d.email && userByEmail(d.email)) { const e = new Error('An account with this email address already exists.'); e.status = 409; throw e; }
+      if (given && (userByName(given) || isAdminName(given))) { const e = new Error('That username is taken.'); e.status = 409; throw e; }
+      const u = given || usernameFor(d.email);
       const hash = await hashPassword(password);
       const id = db.prepare('INSERT INTO users (username, password_hash, role, created_by, must_change_password, first_name, last_name, email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
         .run(u, hash, role, createdBy, mustChange ? 1 : 0, d.firstName, d.lastName, d.email).lastInsertRowid;
       return userById(Number(id));
     },
 
-    // The admin corrects or fills in a customer's name and email (empty fields are cleared).
+    // The admin corrects or fills in a customer's name and email (empty fields are cleared). An email address can be
+    // changed but not removed: it is how the customer signs in.
     updateDetails(userId, details) {
       const d = cleanDetails(details);
       if (d.error) { const e = new Error(d.error); e.status = 400; throw e; }
+      if (userById(userId)?.email && !d.email) { const e = new Error('The customer signs in with their email address, so it can’t be removed. Enter a new one instead.'); e.status = 400; throw e; }
+      const other = d.email && userByEmail(d.email);
+      if (other && other.id !== userId) { const e = new Error('Another account already uses this email address.'); e.status = 409; throw e; }
       db.prepare('UPDATE users SET first_name = ?, last_name = ?, email = ? WHERE id = ?').run(d.firstName, d.lastName, d.email, userId);
       return userById(userId);
     },
@@ -211,8 +237,8 @@ export function openAccounts(file) {
     },
 
     // Returns the user when the password matches, null otherwise. Always does the same amount of work.
-    async checkLogin(username, password) {
-      const user = userByName(username);
+    async checkLogin(login, password) {
+      const user = userByLogin(login);
       const ok = await verifyPassword(String(password ?? ''), user?.password_hash || DUMMY_HASH);
       return ok && user ? user : null;
     },

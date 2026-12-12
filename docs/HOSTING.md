@@ -44,7 +44,7 @@ The repo includes [`fly.toml`](../fly.toml). Run these from the project folder.
    ```bash
    fly auth login
    ```
-2. In `fly.toml`, change `app = "bitblock-defi-tracker"` to a name of your own (it must be unique on Fly), and
+2. In `fly.toml`, change `app = "lumera-defi-portfolio-tracker"` to a name of your own (it must be unique on Fly), and
    `primary_region` if you prefer a region other than Frankfurt.
 3. Create the app and its disk (use your app name and region):
    ```bash
