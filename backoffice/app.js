@@ -52,7 +52,7 @@ const ACTIVITY = {
   signin: 'Signed in', failed: 'Failed sign-in', signup: 'Created an account', signout: 'Signed out', password_changed: 'Changed password',
   created: 'Account added', password_reset: 'Password reset', disabled: 'Account disabled', enabled: 'Account enabled',
   signed_out: 'Signed out everywhere', session_ended: 'Device signed out', deleted: 'Account deleted', legacy_moved: 'Earlier tracker moved in',
-  details_changed: 'Name or email changed',
+  details_changed: 'Name or email changed', plan_pro: 'Switched to Pro', plan_basic: 'Switched to Basic',
   admin_signin: 'Admin signed in', admin_failed: 'Failed admin sign-in', admin_signout: 'Admin signed out',
   admin_password_set: 'Admin password chosen', admin_password_changed: 'Admin password changed',
   signups_opened: 'Sign-ups opened', signups_closed: 'Sign-ups set to invite only',
@@ -62,7 +62,7 @@ const GROUPS = {
   all: () => true,
   signins: (k) => ['signin', 'signup', 'signout'].includes(k),
   failed: (k) => k === 'failed' || k === 'admin_failed',
-  changes: (k) => ['created', 'password_reset', 'password_changed', 'disabled', 'enabled', 'signed_out', 'session_ended', 'deleted', 'legacy_moved', 'details_changed'].includes(k),
+  changes: (k) => ['created', 'password_reset', 'password_changed', 'disabled', 'enabled', 'signed_out', 'session_ended', 'deleted', 'legacy_moved', 'details_changed', 'plan_pro', 'plan_basic'].includes(k),
   admin: (k) => k.startsWith('admin_') || k.startsWith('signups_'),
 };
 
@@ -245,7 +245,7 @@ function renderOverview() {
     <ul>${attention.map((x) => `<li><span class="tag ${x.kind === 'failed' || x.kind === 'disabled' ? 'bad' : 'warn'}">${esc(x.kind === 'failed' ? 'sign-ins' : x.kind === 'temporary' ? 'password' : x.kind)}</span>
       <a href="#customers" data-open="${x.id}">${esc(x.username)}</a><span class="muted">${esc(x.text)}</span></li>`).join('')}</ul></section>` : ''}
   <section class="grid kpis bo-kpis">
-    ${kpi('Customers', fmt(k.customers), `${k.disabled} disabled · ${k.temporary} with a one-time password`, true)}
+    ${kpi('Customers', fmt(k.customers), `${k.pro} on Pro · ${k.disabled} disabled · ${k.temporary} with a one-time password`, true)}
     ${kpi('Active today', fmt(k.activeToday), `${k.active7d} in 7 days · ${k.active30d} in 30 days`)}
     ${kpi('New customers, 30 days', fmt(k.new30d), `${k.new7d} in the last 7 days`)}
     ${kpi('Sign-ins, 30 days', fmt(k.signins30d), `<span class="${k.failed24h ? 'neg' : ''}">${k.failed24h} failed in the last 24 h</span>`)}
@@ -306,12 +306,13 @@ const FILTERS = {
   all: ['All', () => true],
   active: ['Active (30 days)', (c) => c.daysActive30d > 0],
   inactive: ['Inactive', (c) => c.status === 'active' && c.daysActive30d === 0],
+  pro: ['Pro', (c) => c.plan === 'pro'],
   temporary: ['One-time password', (c) => c.mustChangePassword],
   disabled: ['Disabled', (c) => c.status === 'disabled'],
 };
 let filter = 'all', search = '';
 const origin = (c) => ({ signup: 'signed up', admin: 'added by you', legacy: 'earlier tracker moved in' })[c.createdBy] || 'from version 3.0';
-const statusTags = (c) => [c.status === 'disabled' ? '<span class="tag bad">disabled</span>' : '', c.mustChangePassword ? '<span class="tag warn">one-time password</span>' : ''].filter(Boolean).join(' ');
+const statusTags = (c) => [c.plan === 'pro' ? '<span class="tag accent">Pro</span>' : '', c.status === 'disabled' ? '<span class="tag bad">disabled</span>' : '', c.mustChangePassword ? '<span class="tag warn">one-time password</span>' : ''].filter(Boolean).join(' ');
 
 function renderCustomers() {
   const d = data;
@@ -360,13 +361,15 @@ async function openCustomer(id) {
   panel.innerHTML = `<div class="drawer-head"><div><div class="eyebrow">Customer</div><h2 id="drawerTitle" class="bo-drawer-title">${esc(c.username)} ${statusTags(c)}</h2>
       <p class="muted">Joined ${esc(when(c.createdAt))} · ${origin(c)}</p></div><button class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
     <div class="actions bo-actions">
+      <button class="btn" data-act="plan">${c.plan === 'pro' ? 'Switch to Basic' : 'Switch to Pro'}</button>
       <button class="btn" data-act="reset">Reset password</button>
       <button class="btn" data-act="signout" ${c.activeSessions ? '' : 'disabled'}>Sign out everywhere</button>
       <button class="btn" data-act="${c.status === 'disabled' ? 'enable' : 'disable'}">${c.status === 'disabled' ? 'Enable account' : 'Disable account'}</button>
       <button class="btn danger" data-act="delete">Delete</button></div>
     <h3 class="bo-h3">Details <button class="btn sm" data-act="details">Edit</button></h3>
     <div class="metric-grid bo-details">${metric('Name', fullName(c) ? esc(fullName(c)) : '<span class="muted">—</span>')}
-      ${metric('Email address', c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : '<span class="muted">—</span>')}${metric('Username', esc(c.username))}</div>
+      ${metric('Email address', c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : '<span class="muted">—</span>')}${metric('Username', esc(c.username))}
+      ${metric('Plan', c.plan === 'pro' ? 'Pro <span class="muted">· can add portfolios</span>' : 'Basic <span class="muted">· one portfolio</span>')}</div>
     <h3 class="bo-h3">Sign-ins</h3>
     <div class="metric-grid">${metric('Last sign-in', ago(c.lastLoginAt))}${metric('Last active', ago(c.lastSeenAt))}${metric('Days active, 30 days', `${c.daysActive30d} of 30`)}
       ${metric('Sign-ins, 30 days', c.logins30d)}${metric('Sign-ins in total', c.logins)}${metric('Failed, 30 days', `<span class="${c.failedLogins30d ? 'neg' : ''}">${c.failedLogins30d}</span>`)}</div>
@@ -395,6 +398,11 @@ async function openCustomer(id) {
       <p>Leave a field empty to clear it.</p><div class="form">${detailFields(c)}</div></div>
     <div class="modal-foot"><button class="btn" data-cancel>Cancel</button><button class="btn primary" type="submit">Save</button></div>`,
   async (f) => { await api('PUT', `${url}/details`, details(f)); after('Details saved'); }));
+  act('plan', () => (c.plan === 'pro'
+    ? confirmModal('Switch to Basic?', `${c.username} keeps their ${u?.portfolios ?? 1} portfolio(s) and everything in them, but can’t add more portfolios.`, 'Switch to Basic',
+      async () => { await api('PUT', `${url}/plan`, { plan: 'basic' }); after(`${c.username} is on Basic`); })
+    : confirmModal('Switch to Pro?', `${c.username} can add more portfolios with the + button next to their portfolio.`, 'Switch to Pro',
+      async () => { await api('PUT', `${url}/plan`, { plan: 'pro' }); after(`${c.username} is on Pro`); })));
   act('signout', async () => { const x = await api('POST', `${url}/sign-out`); after(`Signed ${c.username} out of ${x.sessions} device(s)`); });
   act('disable', () => confirmModal('Disable account?', `${c.username} is signed out and can’t sign in until you enable the account again. Their data is kept.`, 'Disable', async () => { await api('POST', `${url}/disable`); after('Account disabled'); }));
   act('enable', async () => { await api('POST', `${url}/enable`); after('Account enabled'); });

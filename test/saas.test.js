@@ -18,6 +18,12 @@ const signup = async (username, password = `${username}-password-1`) => {
   await c.ok('POST', '/api/auth/signup', { username, password, ...person(username) });
   return c;
 };
+// Switches an account to Pro as the back office does (that route is tested below), for tests that run before the
+// admin has signed in.
+const makePro = (username) => {
+  const db = new DatabaseSync(path.join(srv.dir, 'accounts.db'));
+  try { db.prepare("UPDATE users SET plan = 'pro' WHERE username = ?").run(username); } finally { db.close(); }
+};
 const position = { strategy: 'Staking', protocol: 'SecretProtocol', chain: 'Base', currency: 'USD', entry_date: '2026-01-01', deposit: 5000, current_value: 5100, valuation_date: '2026-02-01' };
 
 test('without signing in, the page loads but no data does', async () => {
@@ -58,6 +64,7 @@ test('each customer has their own tracker: nothing of one is visible or changeab
   const wallet = await alice.ok('POST', '/api/wallets', { name: 'Alice Ledger', address: '0x7777777777777777777777777777777777777777' });
   await alice.ok('POST', '/api/prices', { symbol: 'ALICECOIN' });
   await alice.ok('PUT', '/api/prices/ETH', { usd_price: 1 });
+  makePro('alice');
   await alice.ok('POST', '/api/portfolios', { name: 'Alice second' });
 
   // Bob starts empty and sees none of it.
@@ -237,8 +244,8 @@ test('the back office shows customers, sign-ins, devices and usage counts, never
   const csv = await fetch(office('/api/customers.csv'), { headers: { cookie: `bb_admin=${admin.jar.bb_admin}` } });
   assert.match(csv.headers.get('content-type'), /text\/csv/);
   const lines = (await csv.text()).split('\n');
-  assert.match(lines[0], /^Username,First name,Last name,Email,Status,Created/);
-  assert.ok(lines.some((l) => l.startsWith('alice,Test,Customer,alice@example.com,active,')));
+  assert.match(lines[0], /^Username,First name,Last name,Email,Plan,Status,Created/);
+  assert.ok(lines.some((l) => l.startsWith('alice,Test,Customer,alice@example.com,Pro,active,')));
 });
 
 test('one customer in detail: their devices, which can be signed out one at a time', async () => {
@@ -311,8 +318,46 @@ test('the admin adds name and email when creating a customer, and corrects them 
   // The CSV has the columns; a name that looks like a formula stays text in spreadsheet programs.
   const res = await fetch(`${srv.base}/${BACK_OFFICE}/api/customers.csv`, { headers: { cookie: Object.entries(admin.jar).map(([k, v]) => `${k}=${v}`).join('; ') } });
   const csv = await res.text();
-  assert.match(csv.split('\n')[0], /^Username,First name,Last name,Email,Status/);
-  assert.match(csv, /\njules,'=SUM\(A1\),Verne,jules@example\.com,active/);
+  assert.match(csv.split('\n')[0], /^Username,First name,Last name,Email,Plan,Status/);
+  assert.match(csv, /\njules,'=SUM\(A1\),Verne,jules@example\.com,Basic,active/);
+});
+
+test('new accounts are on Basic with one portfolio; adding portfolios is for Pro, which the admin switches on', async () => {
+  const pia = await signup('pia');
+  assert.equal((await pia.ok('GET', '/api/auth/me')).user.plan, 'basic');
+  assert.equal((await pia.ok('GET', '/api/meta')).plan, 'basic');
+  const no = await pia.call('POST', '/api/portfolios', { name: 'Second' });
+  assert.equal(no.status, 403);
+  assert.equal(no.data.code, 'pro_required');
+  assert.equal(no.data.error, 'Adding portfolios is a Pro feature. It will be released soon.');
+  // A backup can't add portfolios either; one with a single portfolio still restores, and renaming is fine.
+  const backup = (...names) => ({ version: 2, portfolios: names.map((name, i) => ({ id: i + 1, name })), positions: [], wallets: [], events: [] });
+  assert.equal((await pia.call('POST', '/api/import', backup('A', 'B'))).status, 403);
+  await pia.ok('POST', '/api/import', backup('Mine'));
+  const [main] = (await pia.ok('GET', '/api/portfolios')).portfolios;
+  await pia.ok('PUT', `/api/portfolios/${main.id}`, { name: 'Pia main' });
+
+  // The admin switches the account to Pro: it takes effect at once, without signing in again.
+  const id = (await admin.ok('GET', '/overview')).customers.find((c) => c.username === 'pia').id;
+  assert.equal((await admin.call('PUT', `/customers/${id}/plan`, { plan: 'gold' })).status, 400);
+  assert.equal((await admin.ok('PUT', `/customers/${id}/plan`, { plan: 'pro' })).customer.plan, 'pro');
+  assert.equal((await pia.ok('GET', '/api/meta')).plan, 'pro');
+  await pia.ok('POST', '/api/portfolios', { name: 'Second' });
+  assert.equal((await admin.ok('GET', '/overview')).kpis.pro, 2); // alice and pia
+
+  // Back to Basic: both portfolios stay, but no new one; a backup with no more portfolios than that restores.
+  await admin.ok('PUT', `/customers/${id}/plan`, { plan: 'basic' });
+  await admin.ok('PUT', `/customers/${id}/plan`, { plan: 'basic' }); // no change, nothing logged
+  assert.deepEqual((await pia.ok('GET', '/api/portfolios')).portfolios.map((p) => p.name), ['Pia main', 'Second']);
+  assert.equal((await pia.call('POST', '/api/portfolios', { name: 'Third' })).status, 403);
+  await pia.ok('POST', '/api/import', backup('A', 'B'));
+  assert.equal((await pia.call('POST', '/api/import', backup('A', 'B', 'C'))).status, 403);
+  const b = (await pia.ok('GET', '/api/portfolios')).portfolios.find((p) => p.name === 'B');
+  await pia.ok('DELETE', `/api/portfolios/${b.id}`); // deleting an empty one is fine
+  assert.equal((await pia.call('POST', '/api/import', backup('A', 'B'))).status, 403);
+
+  const kinds = (await admin.ok('GET', `/customers/${id}`)).activity.filter((a) => a.kind.startsWith('plan_'));
+  assert.deepEqual(kinds.map((a) => [a.kind, a.by_user]), [['plan_basic', 'Diablo_Defi'], ['plan_pro', 'Diablo_Defi']]);
 });
 
 test('the admin resets a password, signs a customer out, disables and enables an account', async () => {
@@ -398,7 +443,7 @@ test('accounts made before 3.2 keep working, with an empty name and email', asyn
   try {
     const bo = await adminClient(s.base);
     const old = (await bo.ok('GET', '/overview')).customers.find((x) => x.username === 'oldtimer');
-    assert.deepEqual([old.firstName, old.lastName, old.email], [null, null, null]);
+    assert.deepEqual([old.firstName, old.lastName, old.email, old.plan], [null, null, null, 'basic']);
     await bo.ok('PUT', `/customers/${old.id}/details`, { firstName: 'Olga', lastName: 'Old', email: 'olga@example.com' });
     assert.equal((await bo.ok('GET', `/customers/${old.id}`)).customer.email, 'olga@example.com');
   } finally { s.stop(); }

@@ -177,6 +177,10 @@ const getWallet = (id, pid = null) => {
 const checkWalletFor = (walletId, pid) => { if (walletId !== null && walletId !== undefined) getWallet(walletId, pid); };
 
 // ---------- portfolios ----------
+// Adding portfolios is a Pro feature. Basic accounts keep every portfolio they already have (rename, switch, delete
+// empty ones) but can't add one, by hand or by restoring a backup with more portfolios than they have.
+const PRO_ONLY = 'Adding portfolios is a Pro feature. It will be released soon.';
+const isPro = (req) => req.user?.plan === 'pro';
 const portfolioRows = () => db.prepare(`SELECT p.id, p.name, p.created_at,
     (SELECT COUNT(*) FROM wallets w WHERE w.portfolio_id = p.id) wallets,
     (SELECT COUNT(*) FROM positions x WHERE x.portfolio_id = p.id) positions
@@ -185,6 +189,7 @@ const portfolioRows = () => db.prepare(`SELECT p.id, p.name, p.created_at,
 app.get('/api/portfolios', (req, res) => res.json({ current: req.pid, portfolios: portfolioRows() }));
 
 app.post('/api/portfolios', (req, res) => {
+  if (!isPro(req)) throw new HttpError(403, PRO_ONLY, 'pro_required');
   const name = text(req.body.name);
   if (!name) throw new HttpError(400, 'portfolio name is required');
   if (name.length > 60) throw new HttpError(400, 'portfolio name is too long (max 60)');
@@ -221,6 +226,7 @@ app.get('/api/meta', (req, res) => {
   res.json({
     portfolio: portfolioRows().find((p) => p.id === req.pid),
     portfolios: portfolioRows(),
+    plan: isPro(req) ? 'pro' : 'basic',
     chains: CHAINS,
     strategies: STRATEGIES,
     currencies: db.prepare('SELECT symbol FROM prices ORDER BY rowid').all().map((r) => r.symbol),
@@ -592,6 +598,11 @@ app.get('/api/export.csv', (req, res) => {
 app.post('/api/import', (req, res) => {
   const b = req.body;
   if (![1, 2].includes(b?.version) || !Array.isArray(b.positions)) throw new HttpError(400, 'not a Lumera export file');
+  const incoming = Array.isArray(b.portfolios) && b.portfolios.length ? b.portfolios.length : 1;
+  const have = db.prepare('SELECT COUNT(*) n FROM portfolios').get().n;
+  if (!isPro(req) && incoming > Math.max(have, 1)) {
+    throw new HttpError(403, `This backup has ${incoming} portfolios and your account has ${have}. ${PRO_ONLY}`, 'pro_required');
+  }
   db.exec('BEGIN');
   try {
     db.exec('DELETE FROM dex_accounts; DELETE FROM suggestions; DELETE FROM event_revisions; DELETE FROM events; DELETE FROM positions; DELETE FROM debank_snapshots; DELETE FROM wallets; DELETE FROM portfolios;');

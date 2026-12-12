@@ -82,8 +82,8 @@ Your data is still there, but that app doesn't see it.
   - **Customers:** each username with the customer's name and email address; search (name, username, email, IP
     address) and filters, CSV download, add customer. Each customer opens with their details, sign-in history, days
     active, usage counts, signed-in devices (with IP address, each can be signed out) and their own activity.
-    Actions: edit name and email, reset password, sign out everywhere, disable/enable, delete (type the username to
-    confirm). Accounts made before 3.2 have no name or email until the admin fills them in.
+    Actions: switch between Basic and Pro (Pro can add portfolios), edit name and email, reset password, sign out
+    everywhere, disable/enable, delete (type the username to confirm). Accounts made before 3.2 have no name or email until the admin fills them in.
   - **Activity:** every sign-in, failed sign-in, account change and back-office sign-in, kept 90 days.
   - **Settings:** *Sign-ups open / Invite only*, the admin's password, the back office address, and moving the tracker
     from the single-user version into a customer account.
@@ -156,13 +156,16 @@ tracker. Tracker routes act on the portfolio in the `X-Portfolio` header or `?po
 - **Back office** (under `/<ADMIN_PATH>/api/`, admin cookie only): `GET session` · `POST start|setup|login|logout|password` ·
   `GET overview` · `GET customers/:id` · `GET customers.csv` · `POST customers` ·
   `POST customers/:id/reset-password|disable|enable|sign-out` · `POST customers/:id/sessions/:sid/end` ·
-  `DELETE customers/:id` · `PUT settings` · `POST legacy/adopt`
+  `PUT customers/:id/details|plan` · `DELETE customers/:id` · `PUT settings` · `POST legacy/adopt`
 - `GET /healthz` for health checks.
 
 ## Portfolios, rewards, corrections and targets
 
-- **Portfolios:** the sidebar switcher creates, renames and switches portfolios. Each keeps its own wallets,
-  positions and totals. Market prices are shared within the account.
+- **Portfolios:** every account starts on **Basic**, with one portfolio (*Main portfolio*). Adding portfolios is a
+  **Pro** feature: on Basic, the **+** next to the sidebar switcher says it will be released soon, and the server refuses
+  new portfolios (also from a backup with more portfolios than the account has). The admin switches an account to Pro
+  in the back office; then **+** creates, renames and deletes portfolios. Back on Basic, an account keeps every
+  portfolio it has. Each portfolio keeps its own wallets, positions and totals. Market prices are shared within the account.
 - **Rewards:** *Rewards* → **Update total rewards to date** (replaces the total: 112 → 120 shows 120) or
   **Add one reward payment** (adds to it). Fees stay separate.
 - **Corrections:** ✎ on any Activity entry corrects it in place. Every edit, deletion and restore is kept in

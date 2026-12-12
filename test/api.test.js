@@ -27,6 +27,9 @@ before(async () => {
   });
   const admin = await adminClient(srv.base);
   const { temporaryPassword } = await admin.ok('POST', '/legacy/adopt', { username: 'owner' });
+  // Several portfolios are a Pro feature; this account has them.
+  const id = (await admin.ok('GET', '/overview')).customers.find((c) => c.username === 'owner').id;
+  await admin.ok('PUT', `/customers/${id}/plan`, { plan: 'pro' });
   owner = client(srv.base);
   await owner.ok('POST', '/api/auth/login', { username: 'owner', password: temporaryPassword });
   await owner.ok('POST', '/api/auth/password', { current: temporaryPassword, next: OWNER_PASSWORD });

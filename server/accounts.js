@@ -40,6 +40,8 @@ export function cleanDetails(d, { required = false } = {}) {
 }
 
 export const normalizeUsername = (u) => (typeof u === 'string' ? u.trim().toLowerCase() : '');
+export const PLANS = ['basic', 'pro'];
+
 export function checkUsername(u) {
   if (!USERNAME_RE.test(u)) return `Username must be ${USERNAME_RULE}.`;
   return null;
@@ -148,6 +150,9 @@ export function openAccounts(file) {
   // Name and email address (since 3.2). Accounts made before have them empty until the admin fills them in.
   const userColumns = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
   for (const col of ['first_name', 'last_name', 'email']) if (!userColumns.has(col)) db.exec(`ALTER TABLE users ADD COLUMN ${col} TEXT`);
+  // Plan (since 3.4): every account starts on Basic, with one portfolio; the admin switches an account to Pro,
+  // which can add more portfolios.
+  if (!userColumns.has('plan')) db.exec("ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'basic' CHECK (plan IN ('basic', 'pro'))");
 
   const userById = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   const userByName = (u) => db.prepare('SELECT * FROM users WHERE username = ?').get(normalizeUsername(u));
@@ -195,6 +200,13 @@ export function openAccounts(file) {
       const d = cleanDetails(details);
       if (d.error) { const e = new Error(d.error); e.status = 400; throw e; }
       db.prepare('UPDATE users SET first_name = ?, last_name = ?, email = ? WHERE id = ?').run(d.firstName, d.lastName, d.email, userId);
+      return userById(userId);
+    },
+
+    // The admin switches an account between Basic and Pro. Switching back to Basic keeps every portfolio.
+    setPlan(userId, plan) {
+      if (!PLANS.includes(plan)) { const e = new Error('The plan must be basic or pro.'); e.status = 400; throw e; }
+      db.prepare('UPDATE users SET plan = ? WHERE id = ?').run(plan, userId);
       return userById(userId);
     },
 

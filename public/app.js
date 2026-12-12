@@ -112,15 +112,29 @@ async function switchPortfolio(id) {
   toast(`Switched to “${meta.portfolio?.name}”`);
   rerender();
 }
-function openPortfolioManager() {
+// Basic accounts have one portfolio; adding more is part of Pro, which the admin switches on per account.
+function openProNotice() {
+  const n = meta.portfolios.length;
+  openModal(`<div class="modal-body"><span class="tag accent">Pro</span><h2 class="pro-title">This is a Pro feature</h2>
+      <p>Adding more portfolios is part of Pro. It will be released soon.</p>
+      <p class="muted">${n > 1 ? `Your account keeps its ${n} portfolios: you can still switch between them, rename them and delete empty ones.`
+        : `Until then, everything you track is in your portfolio “${esc(meta.portfolios[0]?.name || 'Main portfolio')}”.`}</p></div>
+    <div class="modal-foot"><button class="btn" type="button" data-manage-pf>${n > 1 ? 'Manage portfolios' : 'Rename portfolio'}</button><button class="btn primary" type="submit">OK</button></div>`,
+  async () => {});
+  modal.querySelector('[data-manage-pf]').onclick = () => { modal.close(); openPortfolioManager({ canAdd: false }); };
+}
+
+function openPortfolioManager({ canAdd = true } = {}) {
   const rows = meta.portfolios.map((p) => `<tr><td><strong>${esc(p.name)}</strong>${p.id === currentPortfolio ? ' <span class="tag accent">active</span>' : ''}<span class="sub">${p.wallets} wallet(s) · ${p.positions} position(s)</span></td>
     <td class="num"><div class="actions" style="justify-content:flex-end">${p.id === currentPortfolio ? '' : `<button class="btn sm" data-open-pf="${p.id}">Open</button>`}<button class="btn sm" data-rename-pf="${p.id}">Rename</button>
     <button class="btn sm danger" data-del-pf="${p.id}" ${p.wallets || p.positions || meta.portfolios.length === 1 ? `disabled title="${meta.portfolios.length === 1 ? 'You need at least one portfolio' : 'Only empty portfolios can be deleted'}"` : ''}>Delete</button></div></td></tr>`).join('');
   openModal(`<div class="modal-body"><h2>Portfolios</h2><p>Each portfolio has its own wallets, positions and totals.</p>
       <table><tbody>${rows}</tbody></table>
-      <div class="form" style="margin-top:14px"><label class="full">New portfolio<input name="name" placeholder="e.g. Long-term holdings" maxlength="60"></label></div></div>
-    <div class="modal-foot"><button class="btn" data-cancel>Close</button><button class="btn primary" type="submit">Create portfolio</button></div>`,
+      ${canAdd ? '<div class="form" style="margin-top:14px"><label class="full">New portfolio<input name="name" placeholder="e.g. Long-term holdings" maxlength="60"></label></div>'
+        : '<p class="muted" style="margin-top:14px">Adding portfolios is a Pro feature. It will be released soon.</p>'}</div>
+    <div class="modal-foot"><button class="btn" data-cancel>Close</button>${canAdd ? '<button class="btn primary" type="submit">Create portfolio</button>' : ''}</div>`,
   async (f) => {
+    if (!canAdd) return;
     if (!f.name.trim()) throw new Error('Enter a name for the new portfolio');
     const p = await api('POST', '/api/portfolios', { name: f.name });
     await switchPortfolio(p.id);
@@ -702,7 +716,7 @@ function renderGuide() {
   <h2 style="margin-top:0">Getting started</h2>
   <ol>
     <li><strong>Your account</strong>: only you can see your portfolios and positions. Change your password or sign out at the bottom of the sidebar.</li>
-    <li><strong>Pick a portfolio</strong> (sidebar switcher). Each portfolio has its own wallets, positions and totals.</li>
+    <li><strong>Your portfolio</strong> is in the sidebar. Everything you track goes into it; adding more portfolios is part of Pro, coming soon.</li>
     <li><strong>Wallets</strong> (optional): add the wallets you use on the <a href="#/wallets">Wallets</a> page, so you can group and filter positions by wallet.</li>
     <li><strong>Add a position</strong> with <em>+ New position</em>: strategy, protocol, chain, currency, entry date and deposit.</li>
     <li><strong>Keep it current</strong>: open the position and use <em>Update value</em> whenever you check the platform. Record withdrawals, rewards, fees and capital added as they happen.</li>
@@ -713,7 +727,7 @@ function renderGuide() {
   <p>Positions tracked by earlier versions of the app keep all their history. Their older entries keep the note they were saved with (e.g. “Zerion sync”, “Lighter history”); from now on you update them like any other position.</p>
 
   <h2>Portfolios</h2>
-  <p>Use the <em>Portfolio</em> switcher in the sidebar to create, name and switch portfolios. Each one is fully separate: its own wallets, positions and totals. Market prices are the only thing shared.</p>
+  <p>Every account starts with one portfolio, <em>Main portfolio</em>. Adding more portfolios is part of Pro, which will be released soon. With Pro, the <strong>+</strong> button next to the <em>Portfolio</em> switcher creates, renames and deletes portfolios, and the switcher moves between them. Each one is fully separate: its own wallets, positions and totals. Market prices are the only thing shared.</p>
 
   <h2>Positions</h2>
   <ul>
@@ -787,8 +801,8 @@ const LP_FEATURES = [
     'Profit and loss, total return and simple annualized yield for every position, compared with your own target return.'],
   ['<rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M3.5 10h17M10 10v10"/>', 'Dashboard and charts',
     'Value over time, a strategy × chain matrix, and totals in USD plus each currency in its own units.'],
-  ['<path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H18v4"/><rect x="4" y="7" width="16" height="12" rx="2"/><path d="M16 13h.01"/>', 'Separate portfolios',
-    'Keep personal and fund money apart. Each portfolio has its own wallets, positions and totals.'],
+  ['<path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H18v4"/><rect x="4" y="7" width="16" height="12" rx="2"/><path d="M16 13h.01"/>', 'Separate portfolios · Pro',
+    'Keep personal and fund money apart, each portfolio with its own wallets, positions and totals. Part of Pro, coming soon.'],
   ['<circle cx="12" cy="12" r="8.5"/><path d="M14.8 9.2c-.5-.9-1.6-1.4-2.8-1.4-1.6 0-2.8.8-2.8 2.1 0 3 5.6 1.6 5.6 4.3 0 1.3-1.2 2.1-2.8 2.1-1.3 0-2.4-.6-2.9-1.5M12 6v1.8M12 16.2V18"/>', 'Live USD prices',
     'ETH, SOL, EUR and the other currencies you use are priced from CoinGecko automatically. You can also set a price by hand.'],
   ['<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v4h4"/><path d="M12 8.5V12l2.5 2"/>', 'Corrections with history',
@@ -997,7 +1011,7 @@ function openPasswordForm(forced = false) {
 $('#newPositionBtn').onclick = guard(async () => { await loadMeta(); openPositionForm(); });
 
 $('#portfolioSel').onchange = guard(async (e) => switchPortfolio(Number(e.target.value)));
-$('#portfolioManage').onclick = guard(async () => { await loadMeta(); openPortfolioManager(); });
+$('#portfolioManage').onclick = guard(async () => { await loadMeta(); if (meta.plan === 'pro') openPortfolioManager(); else openProNotice(); });
 // Dark navy is the brand default; light is opt-in.
 const isLight = () => document.documentElement.dataset.theme === 'light';
 const syncThemeLabel = () => { $('#themeToggle span').textContent = isLight() ? 'Dark mode' : 'Light mode'; };

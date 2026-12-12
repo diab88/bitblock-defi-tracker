@@ -153,6 +153,7 @@ export function backofficeRoutes(app, { accounts, tenants, adminPath, legacyDb, 
       firstName: u.first_name,
       lastName: u.last_name,
       email: u.email,
+      plan: u.plan || 'basic',
       status: u.status,
       createdBy: u.created_by,
       createdAt: u.created_at,
@@ -196,6 +197,7 @@ export function backofficeRoutes(app, { accounts, tenants, adminPath, legacyDb, 
       customers: customers.length,
       disabled: customers.filter((c) => c.status === 'disabled').length,
       temporary: customers.filter((c) => c.mustChangePassword).length,
+      pro: customers.filter((c) => c.plan === 'pro').length,
       activeToday: count("SELECT COUNT(*) n FROM daily_active WHERE day = date('now')"),
       active7d: count("SELECT COUNT(DISTINCT user_id) n FROM daily_active WHERE day > date('now', '-7 days')"),
       active30d: count("SELECT COUNT(DISTINCT user_id) n FROM daily_active WHERE day > date('now', '-30 days')"),
@@ -296,12 +298,12 @@ export function backofficeRoutes(app, { accounts, tenants, adminPath, legacyDb, 
       const s = typeof v === 'string' && /^[=+\-@\t\r]/.test(v) ? `'${v}` : String(v);
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
-    const cols = ['Username', 'First name', 'Last name', 'Email', 'Status', 'Created', 'Created by', 'Last sign-in', 'Last active', 'Sign-ins', 'Sign-ins 30 days', 'Failed sign-ins 30 days',
+    const cols = ['Username', 'First name', 'Last name', 'Email', 'Plan', 'Status', 'Created', 'Created by', 'Last sign-in', 'Last active', 'Sign-ins', 'Sign-ins 30 days', 'Failed sign-ins 30 days',
       'Days active 30 days', 'Signed-in devices', 'Last device', 'Portfolios', 'Wallets', 'Positions', 'Open positions', 'Entries', 'Storage (KB)'];
     const lines = [cols.join(',')];
     for (const c of customerList(null)) {
       const u = c.usage || {};
-      lines.push([c.username, c.firstName, c.lastName, c.email, c.status, c.createdAt, c.createdBy, c.lastLoginAt, c.lastSeenAt, c.logins, c.logins30d, c.failedLogins30d, c.daysActive30d,
+      lines.push([c.username, c.firstName, c.lastName, c.email, c.plan === 'pro' ? 'Pro' : 'Basic', c.status, c.createdAt, c.createdBy, c.lastLoginAt, c.lastSeenAt, c.logins, c.logins30d, c.failedLogins30d, c.daysActive30d,
         c.activeSessions, c.lastDevice, u.portfolios, u.wallets, u.positions, u.open, u.entries, u.sizeBytes ? Math.round(u.sizeBytes / 1024) : ''].map(cell).join(','));
     }
     res.set('Content-Type', 'text/csv').set('Content-Disposition', `attachment; filename="customers-${new Date().toISOString().slice(0, 10)}.csv"`).send(lines.join('\n'));
@@ -324,6 +326,15 @@ export function backofficeRoutes(app, { accounts, tenants, adminPath, legacyDb, 
     const { firstName, lastName, email } = req.body || {};
     accounts.updateDetails(u.id, { firstName, lastName, email });
     accounts.log('details_changed', { user: u, ...by(req) });
+    res.json({ customer: customerList(null).find((c) => c.id === u.id) });
+  });
+
+  // Basic (one portfolio) or Pro (can add portfolios). Going back to Basic keeps the portfolios they have.
+  r.put('/api/customers/:id/plan', (req, res) => {
+    const u = target(req);
+    const plan = req.body?.plan;
+    const changed = accounts.setPlan(u.id, plan).plan !== u.plan;
+    if (changed) accounts.log(plan === 'pro' ? 'plan_pro' : 'plan_basic', { user: u, ...by(req) });
     res.json({ customer: customerList(null).find((c) => c.id === u.id) });
   });
 

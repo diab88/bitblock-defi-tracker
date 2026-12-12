@@ -23,7 +23,7 @@ const setSessionCookie = (req, res, token) => res.cookie(COOKIE, token, { ...coo
 const clearSessionCookie = (req, res) => res.clearCookie(COOKIE, cookieOptions(req));
 
 const who = (req) => ({ ip: req.ip || null, userAgent: req.get('user-agent') || null });
-export const publicUser = (u) => ({ id: u.id, username: u.username, mustChangePassword: !!u.must_change_password, createdAt: u.created_at });
+export const publicUser = (u) => ({ id: u.id, username: u.username, plan: u.plan || 'basic', mustChangePassword: !!u.must_change_password, createdAt: u.created_at });
 
 // Requests that change something must come from this site's own pages. Browsers always send Origin on
 // cross-site POST/PUT/DELETE, so a page elsewhere can't use a signed-in customer's cookie to act for them.
