@@ -1,9 +1,9 @@
-# fly.toml app configuration file generated for lumera-defi-portfolio-tracker on 2026-12-12T12:45:33Z
+# fly.toml app configuration file for bitblock-defi-tracker (moved from lumera-defi-portfolio-tracker on 2026-12-14)
 #
 # See https://docs.fly.io/reference/configuration for information about how to use this file.
 #
 
-app = 'lumera-defi-portfolio-tracker'
+app = 'bitblock-defi-tracker'
 primary_region = 'fra'
 
 [build]
