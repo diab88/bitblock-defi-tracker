@@ -1,9 +1,7 @@
-# Lumera · DeFi Portfolio Tracker
+# BitBlock DeFi Tracker
 
-<img src="public/logo.svg" alt="Lumera logo" width="78" height="54">
-
-Lumera is a DeFi portfolio tracker. It started as the web version of a DeFi strategy spreadsheet: the same position
-journal and formulas, plus performance charts, a strategy × chain matrix and live USD prices.
+Web version of `BitBlock_Finance_DeFi_Strategy_Tracker-V02.xlsx`: the same position journal and formulas,
+plus performance charts, a strategy × chain matrix and live USD prices.
 Everything about your positions is entered by hand: the app never reads a wallet, exchange or portfolio tracker.
 
 It serves several customers from one install. Each customer signs in with their email address and password and gets their own
