@@ -1,0 +1,223 @@
+//@version=6
+// MNQ Fib Hour Flip
+// Fibonacci 0..1 = previous hour's low..high. At the new hour's open the levels are
+// shifted so 0.5 sits on the open. Trade zone = 0.382..0.618 (must be zoneMin..zoneMax points).
+// First touch of 0.618 buys, first touch of 0.382 sells. Each stop is a flip: the order closes
+// the current position and opens the next net size the other way (default 1, 2, 4, 3, 7).
+// Default targets: positions 1-3 at 1:1 (levels 0.854 / 0.146); positions 4 and 5 only win back the
+// earlier losses (2.36x and 1.44x the zone), so a full loss stays small (16 lots x zone).
+// Longs always enter at 0.618 with the stop at 0.382; shorts the mirror.
+// Each position has its own target, in zone widths beyond the entry:
+//   1.136 = level 0.886 / 0.114, 1.619 = level 1 / 0, 2 = 2x the zone, 3 = 3x the zone.
+// Entry wait: no first entry until "Wait minutes" after the hour opens (default 2). The first
+// minute(s) of an hour often whip through both lines, which burns positions fast. Orders go in
+// when the bar that ends at or after the wait closes, so the shortest real wait is one bar.
+// If price is already past a line when the wait ends, "Wait for return" does not chase it: that
+// side's order goes in only once a bar closes back on the near side of the line (the other
+// side's order rests as normal). "Enter at market" enters on the next bar's open instead.
+// One sequence per hour: once a sequence has ended (target or last stop) the hour is done.
+// Open positions run past the hour end until target or stop; no new sequence starts while a
+// position is open.
+strategy("MNQ Fib Hour Flip", overlay = true, initial_capital = 50000,
+     default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 0.62,
+     calc_on_order_fills = true, margin_long = 5, margin_short = 5)
+
+zoneMin  = input.float(15, "Min zone width 0.382–0.618 (points)")
+zoneMax  = input.float(35, "Max zone width 0.382–0.618 (points)")
+sizesStr = input.string("1,2,4,3,7", "Net lots per position, comma-separated")
+tpStr    = input.string("1,1,1,2.36,1.44", "Target per position (× zone width beyond entry; 1.136 = 0.886, 1.619 = 1)")
+waitMin  = input.int(2, "Wait minutes after the hour opens before the first entry", minval = 0, maxval = 59)
+lateMode = input.string("Wait for return", "If price is past a line when the wait ends", options = ["Wait for return", "Enter at market"])
+hoursStr = input.string("", "Trade only these start hours (comma-separated, blank = all hours)")
+showLv   = input.bool(true, "Show Fibonacci levels")
+showHr   = input.bool(true, "Show results by hour of day")
+hrTz     = input.string("GMT+1", "Time zone for hours (filter and table)")
+
+var array<int> sizes = array.new<int>()
+var array<float> tps = array.new<float>()
+var array<bool> hourOk = array.new<bool>(24, true)
+if barstate.isfirst
+    for s in str.split(str.replace_all(sizesStr, " ", ""), ",")
+        sizes.push(math.round(str.tonumber(s)))
+    for s in str.split(str.replace_all(tpStr, " ", ""), ",")
+        tps.push(str.tonumber(s))
+    hs = str.replace_all(hoursStr, " ", "")
+    if str.length(hs) > 0
+        for i = 0 to 23
+            hourOk.set(i, false)
+        for s in str.split(hs, ",")
+            v = math.round(str.tonumber(s))
+            if not na(v) and v >= 0 and v <= 23
+                hourOk.set(v, true)
+nPos = sizes.size()
+tpFor(int k) => tps.size() == 0 ? 1.136 : tps.get(math.min(k, tps.size() - 1))
+
+// previous hour high / low
+newHour = timeframe.change("60")
+var float curH = na
+var float curL = na
+var float prevH = na
+var float prevL = na
+if newHour
+    prevH := curH
+    prevL := curL
+    curH := high
+    curL := low
+else
+    curH := na(curH) ? high : math.max(curH, high)
+    curL := na(curL) ? low : math.min(curL, low)
+
+var float mid = na
+var float rng = na
+var bool armed = false
+var int hourStart = na
+var int baseClosed = 0
+var int skipped = 0
+var int counted = 0
+var array<int> hSeq = array.new<int>(24, 0)
+var array<int> hTp1 = array.new<int>(24, 0)
+var array<int> hTp2 = array.new<int>(24, 0)
+var array<int> hTp3 = array.new<int>(24, 0)
+var array<int> hTpL = array.new<int>(24, 0)
+var array<int> hLoss = array.new<int>(24, 0)
+var array<float> hNet = array.new<float>(24, 0)
+
+lv(float x) => mid + (x - 0.5) * rng
+
+pos = strategy.position_size
+
+// new hour: only set up fresh levels when flat
+if newHour and pos == 0
+    strategy.cancel_all()
+    armed := false
+    r = prevH - prevL
+    if not na(r) and r * 0.236 >= zoneMin and r * 0.236 <= zoneMax and hourOk.get(hour(time, hrTz))
+        mid := open
+        rng := r
+        armed := true
+        hourStart := math.floor(time / 3600000) * 3600000
+        baseClosed := strategy.closedtrades
+    else
+        if not na(r) and hourOk.get(hour(time, hrTz))
+            skipped += 1
+        mid := na
+        rng := na
+
+// Broker counts (closedtrades / opentrades) survive intrabar recalculation, so they stop a
+// second sequence in the same hour even when entry and target fill inside one bar.
+canEnter = armed and pos == 0 and strategy.closedtrades == baseClosed and strategy.opentrades == 0
+if pos == 0 and not canEnter
+    strategy.cancel_all()
+
+l382 = lv(0.382)
+l618 = lv(0.618)
+zoneW = l618 - l382
+
+// first touch of the zone edge, once the wait is over
+waitDone = not na(hourStart) and time_close >= hourStart + waitMin * 60000
+chase    = lateMode == "Enter at market"
+if canEnter and waitDone
+    if chase or close < l618
+        strategy.order("P1 Long", strategy.long, sizes.get(0), stop = l618, oca_name = "e", oca_type = strategy.oca.cancel)
+    else
+        strategy.cancel("P1 Long")
+    if chase or close > l382
+        strategy.order("P1 Short", strategy.short, sizes.get(0), stop = l382, oca_name = "e", oca_type = strategy.oca.cancel)
+    else
+        strategy.cancel("P1 Short")
+
+// which position are we in?
+int k = -1
+if pos != 0
+    for i = 0 to nPos - 1
+        if math.abs(pos) == sizes.get(i)
+            k := i
+            break
+
+if k >= 0
+    isLong = pos > 0
+    size = sizes.get(k)
+    R = tpFor(k)
+    tp = isLong ? l618 + R * zoneW : l382 - R * zoneW
+    grp = "p" + str.tostring(k) + (isLong ? "L" : "S")
+    tag = str.tostring(k + 1) + (isLong ? " Long" : " Short")
+    strategy.order("TP " + tag, isLong ? strategy.short : strategy.long, size,
+         limit = tp, oca_name = grp, oca_type = strategy.oca.cancel)
+    if k < nPos - 1
+        nextTag = "P" + str.tostring(k + 2) + (isLong ? " Short" : " Long")
+        strategy.order(nextTag, isLong ? strategy.short : strategy.long, size + sizes.get(k + 1),
+             stop = isLong ? l382 : l618, oca_name = grp, oca_type = strategy.oca.cancel)
+    else
+        strategy.order("SL " + tag, isLong ? strategy.short : strategy.long, size,
+             stop = isLong ? l382 : l618, oca_name = grp, oca_type = strategy.oca.cancel)
+
+// finished sequences: group closed trades (a sequence starts at each "P1" entry)
+if pos == 0 and strategy.closedtrades > counted
+    int j = counted
+    while j < strategy.closedtrades
+        int s0 = j
+        float net = 0.0
+        int last = j
+        while j < strategy.closedtrades
+            net += strategy.closedtrades.profit(j)
+            last := j
+            j += 1
+            if j < strategy.closedtrades and str.startswith(strategy.closedtrades.entry_id(j), "P1 ")
+                break
+        id = strategy.closedtrades.entry_id(last)
+        kk = math.round(str.tonumber(str.substring(id, 1, str.pos(id, " ")))) - 1
+        win = strategy.closedtrades.profit(last) > 0
+        h = hour(strategy.closedtrades.entry_time(s0), hrTz)
+        hSeq.set(h, hSeq.get(h) + 1)
+        if not win and kk >= nPos - 1
+            hLoss.set(h, hLoss.get(h) + 1)
+        else if kk == 0
+            hTp1.set(h, hTp1.get(h) + 1)
+        else if kk == 1
+            hTp2.set(h, hTp2.get(h) + 1)
+        else if kk == 2
+            hTp3.set(h, hTp3.get(h) + 1)
+        else
+            hTpL.set(h, hTpL.get(h) + 1)
+        hNet.set(h, hNet.get(h) + net)
+    counted := strategy.closedtrades
+
+plot(showLv ? lv(1) : na, "1", color.yellow, 1, plot.style_linebr)
+plot(showLv ? lv(0.886) : na, "0.886", color.aqua, 1, plot.style_linebr)
+plot(showLv ? l618 : na, "0.618", color.aqua, 2, plot.style_linebr)
+plot(showLv ? mid : na, "0.5", color.yellow, 1, plot.style_linebr)
+plot(showLv ? l382 : na, "0.382", color.aqua, 2, plot.style_linebr)
+plot(showLv ? lv(0.114) : na, "0.114", color.aqua, 1, plot.style_linebr)
+plot(showLv ? lv(0) : na, "0", color.yellow, 1, plot.style_linebr)
+
+var table info = table.new(position.bottom_right, 2, 3, bgcolor = color.new(color.black, 20))
+if barstate.islast
+    int nSeq = 0
+    int nLoss = 0
+    for h = 0 to 23
+        nSeq += hSeq.get(h)
+        nLoss += hLoss.get(h)
+    table.cell(info, 0, 0, "Sequences traded", text_color = color.white)
+    table.cell(info, 1, 0, str.tostring(nSeq), text_color = color.white)
+    table.cell(info, 0, 1, "Full losses (last position stopped)", text_color = color.white)
+    table.cell(info, 1, 1, str.tostring(nLoss), text_color = color.white)
+    table.cell(info, 0, 2, "Hours skipped (zone size)", text_color = color.white)
+    table.cell(info, 1, 2, str.tostring(skipped), text_color = color.white)
+
+var table hrs = table.new(position.middle_left, 9, 26, bgcolor = color.new(color.black, 10), border_width = 1, border_color = color.new(color.gray, 70))
+if barstate.islast and showHr
+    hdr = array.from("Hour", "Seq", "TP P1", "TP P2", "TP P3", "P1-3 %", "TP P4+", "Full loss", "Net $")
+    for c = 0 to 8
+        table.cell(hrs, c, 0, hdr.get(c), text_color = color.white, bgcolor = color.new(color.blue, 50), text_size = size.tiny)
+    int row = 1
+    for h = 0 to 23
+        n = hSeq.get(h)
+        if n > 0
+            early = hTp1.get(h) + hTp2.get(h) + hTp3.get(h)
+            netv = hNet.get(h)
+            col = netv >= 0 ? color.lime : color.red
+            vals = array.from(str.format("{0,number,00}:00", h), str.tostring(n), str.tostring(hTp1.get(h)), str.tostring(hTp2.get(h)), str.tostring(hTp3.get(h)), str.tostring(math.round(100.0 * early / n)) + "%", str.tostring(hTpL.get(h)), str.tostring(hLoss.get(h)), str.tostring(math.round(netv)))
+            for c = 0 to 8
+                table.cell(hrs, c, row, vals.get(c), text_color = c == 8 ? col : color.white, text_size = size.tiny)
+            row += 1

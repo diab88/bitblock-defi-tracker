@@ -1,0 +1,153 @@
+//@version=6
+// Hourly Assistants.
+// Marks the first bar of every hour with a thin vertical band across the whole chart
+// history. It uses background colour instead of line objects, so there is no limit on how
+// many hours it can mark (line drawings stop after 500).
+// Boxes in the top-right corner show the current and/or previous hour's range (high minus
+// low, in points), that range divided by 4, and what a move of range ÷ 4 costs on one
+// contract. The current hour updates live.
+// The dollar value of a point comes from the symbol itself (NQ $20, MNQ $2, ES $50, MES $5,
+// YM $5, MYM $0.50, BTC $5, MBT $0.10), so the same script works on any of them.
+// Fib zone (optional): the moment a new hour opens, draws the 0.382–0.618 zone of the
+// previous hour's range as a box, with the 0.5 line on the new hour's opening price.
+// The box is 23.6% of the previous hour's range tall and spans the whole new hour.
+// Optional 1:1 target lines at 0.854 (buy target) and 0.146 (sell target), and 1:2 target
+// lines at 1.09 and -0.09 (two zone widths beyond the entry).
+indicator("Hourly Assistants", overlay = true, max_boxes_count = 500, max_lines_count = 500)
+
+hourCol  = input.color(color.new(color.gray, 70), "Hour separator")
+showDay  = input.bool(true, "Highlight the start of each day")
+dayCol   = input.color(color.new(color.orange, 50), "Day separator")
+shade    = input.bool(false, "Shade every other hour")
+shadeCol = input.color(color.new(color.blue, 93), "Shading")
+boxMode  = input.string("Both", "Show", options = ["Both", "Current hour only", "Previous hour only", "None"], group = "Range box")
+boxSize  = input.string(size.normal, "Text size", options = [size.small, size.normal, size.large], group = "Range box")
+
+grpZ      = "Fib zone (0.382–0.618, 0.5 on the hour's open)"
+showZone  = input.bool(true, "Draw the zone when each new hour opens", group = grpZ)
+zoneFill  = input.color(color.new(color.teal, 85), "Zone fill", group = grpZ)
+zoneEdge  = input.color(color.new(color.teal, 30), "Zone border (0.618 / 0.382)", group = grpZ)
+midCol    = input.color(color.new(color.white, 30), "0.5 line (hour's open)", group = grpZ)
+showZSize = input.bool(true, "Show zone size in points", group = grpZ)
+showTp    = input.bool(true, "Show 1:1 targets (0.854 / 0.146)", group = grpZ)
+tpCol     = input.color(color.new(color.lime, 30), "1:1 target lines", group = grpZ)
+showTp2   = input.bool(true, "Show 1:2 targets (1.09 / -0.09)", group = grpZ)
+tp2Col    = input.color(color.new(color.orange, 30), "1:2 target lines", group = grpZ)
+useZFilt  = input.bool(false, "Only draw when zone size is between", inline = "zf", group = grpZ)
+zMin      = input.float(15, "", inline = "zf", group = grpZ)
+zMax      = input.float(35, "and", inline = "zf", group = grpZ)
+keepZones = input.int(24, "Keep the last N hours", minval = 1, maxval = 200, group = grpZ)
+
+// Only useful below the hourly timeframe: on 1h and above every bar is its own hour.
+tfSec    = timeframe.in_seconds()
+intraday = tfSec < 3600
+newHour  = intraday and timeframe.change("60")
+newDay   = intraday and timeframe.change("D")
+
+var bool oddHour = false
+if newHour
+    oddHour := not oddHour
+
+bgcolor(shade and intraday and oddHour ? shadeCol : na, title = "Alternate hour shading")
+bgcolor(showDay and newDay ? dayCol : newHour ? hourCol : na, title = "Separator")
+
+// Current hour's high and low. Below 1h they are built up bar by bar from the hour's first
+// bar; on the 1h chart the bar itself is the hour. When a new hour starts, the finished
+// hour's high and low move to the previous-hour box.
+var float hHigh = na
+var float hLow  = na
+var float pHigh = na
+var float pLow  = na
+if tfSec == 3600
+    pHigh := high[1]
+    pLow  := low[1]
+    hHigh := high
+    hLow  := low
+else if newHour or na(hHigh)
+    pHigh := hHigh
+    pLow  := hLow
+    hHigh := high
+    hLow  := low
+else
+    hHigh := math.max(hHigh, high)
+    hLow  := math.min(hLow, low)
+
+// Fib zone. Drawn on the first bar of each hour (on the 1h chart, every bar), so in real
+// time it appears with the hour's first tick. Levels: 0.5 = the hour's open,
+// 0.618 / 0.382 = open ± 0.118 × previous hour's range,
+// 0.854 / 0.146 = open ± 0.354 × previous hour's range (1:1 targets: one zone beyond),
+// 1.09 / -0.09   = open ± 0.590 × previous hour's range (1:2 targets: two zones beyond).
+var array<box>  zBoxes = array.new<box>()
+var array<line> zMids  = array.new<line>()
+var array<line> zTpUp  = array.new<line>()
+var array<line> zTpDn  = array.new<line>()
+var array<line> z2Up   = array.new<line>()
+var array<line> z2Dn   = array.new<line>()
+zoneBar = tfSec == 3600 or newHour
+if showZone and tfSec <= 3600 and zoneBar
+    pr = pHigh - pLow
+    if not na(pr) and pr > 0
+        zw = pr * 0.236
+        if not useZFilt or (zw >= zMin and zw <= zMax)
+            t0  = math.floor(time / 3600000) * 3600000
+            t1  = t0 + 3600000
+            top = open + pr * 0.118
+            bot = open - pr * 0.118
+            zb  = box.new(t0, top, t1, bot, xloc = xloc.bar_time, border_color = zoneEdge, bgcolor = zoneFill,
+                 text = showZSize ? str.tostring(zw, "#,##0.##") + " pts" : "", text_size = size.small,
+                 text_color = zoneEdge, text_halign = text.align_right, text_valign = text.align_top)
+            zl  = line.new(t0, open, t1, open, xloc = xloc.bar_time, color = midCol, style = line.style_dashed)
+            zBoxes.push(zb)
+            zMids.push(zl)
+            if showTp
+                zTpUp.push(line.new(t0, open + pr * 0.354, t1, open + pr * 0.354, xloc = xloc.bar_time, color = tpCol, style = line.style_dotted, width = 2))
+                zTpDn.push(line.new(t0, open - pr * 0.354, t1, open - pr * 0.354, xloc = xloc.bar_time, color = tpCol, style = line.style_dotted, width = 2))
+            if showTp2
+                z2Up.push(line.new(t0, open + pr * 0.59, t1, open + pr * 0.59, xloc = xloc.bar_time, color = tp2Col, style = line.style_dotted, width = 2))
+                z2Dn.push(line.new(t0, open - pr * 0.59, t1, open - pr * 0.59, xloc = xloc.bar_time, color = tp2Col, style = line.style_dotted, width = 2))
+            if zBoxes.size() > keepZones
+                box.delete(zBoxes.shift())
+                line.delete(zMids.shift())
+            if zTpUp.size() > keepZones
+                line.delete(zTpUp.shift())
+                line.delete(zTpDn.shift())
+            if z2Up.size() > keepZones
+                line.delete(z2Up.shift())
+                line.delete(z2Dn.shift())
+
+// Up to two boxes stacked in the top-right corner: the current hour, then the previous hour.
+// Each box is a title row plus four value rows.
+showCur  = boxMode == "Both" or boxMode == "Current hour only"
+showPrev = boxMode == "Both" or boxMode == "Previous hour only"
+prevTop  = showCur ? 5 : 0
+var table infoTbl = table.new(position.top_right, 2, 10, bgcolor = color.new(color.black, 20), border_width = 1, border_color = color.new(color.gray, 60))
+
+row(int r, string name, string value, color valueCol) =>
+    table.cell(infoTbl, 0, r, name, text_color = color.silver, text_size = boxSize, text_halign = text.align_left)
+    table.cell(infoTbl, 1, r, value, text_color = valueCol, text_size = boxSize, text_halign = text.align_right)
+
+block(int top, string title, float hi, float lo) =>
+    table.cell(infoTbl, 0, top, title, text_color = color.white, bgcolor = color.new(color.blue, 60), text_size = boxSize)
+    table.cell(infoTbl, 1, top, "", bgcolor = color.new(color.blue, 60))
+    rng = hi - lo
+    hasData = not na(rng)
+    row(top + 1, "Hour range", hasData ? str.tostring(rng, format.mintick) + " pts" : "—", color.white)
+    row(top + 2, "Range ÷ 4", hasData ? str.tostring(rng / 4, "#,##0.##") + " pts" : "—", color.yellow)
+    row(top + 3, "Value per point", str.tostring(syminfo.pointvalue, "#,##0.00") + " " + syminfo.currency, color.white)
+    row(top + 4, "Loss on ÷ 4 (1 contract)", hasData ? str.tostring(rng / 4 * syminfo.pointvalue, "#,##0.00") + " " + syminfo.currency : "—", color.red)
+
+// Each box's title spans both columns; merge once rather than on every tick.
+if barstate.isfirst and tfSec <= 3600
+    if showCur
+        table.merge_cells(infoTbl, 0, 0, 1, 0)
+    if showPrev
+        table.merge_cells(infoTbl, 0, prevTop, 1, prevTop)
+
+if barstate.islast and boxMode != "None"
+    if tfSec <= 3600
+        if showCur
+            block(0, "Current hour", hHigh, hLow)
+        if showPrev
+            block(prevTop, "Previous hour", pHigh, pLow)
+    else
+        row(0, "Hour range", "use 1h or lower", color.gray)
