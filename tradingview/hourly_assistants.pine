@@ -12,7 +12,11 @@
 // previous hour's range as a box, with the 0.5 line on the new hour's opening price.
 // The box is 23.6% of the previous hour's range tall and spans the whole new hour.
 // Optional 1:1 target lines at 0.854 (buy target) and 0.146 (sell target), and 1:2 target
-// lines at 1.09 and -0.09 (two zone widths beyond the entry).
+// lines at 1.09 and -0.09 (two zone widths beyond the entry), and 1:3 target lines at
+// 1.326 and -0.326 (three zone widths beyond the entry).
+// Volume profile per candle (optional, off by default, 1m–5m charts): a small horizontal
+// histogram on every recent candle showing how much volume traded at each price inside it,
+// built from lower-timeframe data (1-second by default). The busiest row (POC) is highlighted.
 indicator("Hourly Assistants", overlay = true, max_boxes_count = 500, max_lines_count = 500)
 
 hourCol  = input.color(color.new(color.gray, 70), "Hour separator")
@@ -33,10 +37,21 @@ showTp    = input.bool(true, "Show 1:1 targets (0.854 / 0.146)", group = grpZ)
 tpCol     = input.color(color.new(color.lime, 30), "1:1 target lines", group = grpZ)
 showTp2   = input.bool(true, "Show 1:2 targets (1.09 / -0.09)", group = grpZ)
 tp2Col    = input.color(color.new(color.orange, 30), "1:2 target lines", group = grpZ)
+showTp3   = input.bool(true, "Show 1:3 targets (1.326 / -0.326)", group = grpZ)
+tp3Col    = input.color(color.new(color.fuchsia, 30), "1:3 target lines", group = grpZ)
 useZFilt  = input.bool(false, "Only draw when zone size is between", inline = "zf", group = grpZ)
 zMin      = input.float(15, "", inline = "zf", group = grpZ)
 zMax      = input.float(35, "and", inline = "zf", group = grpZ)
 keepZones = input.int(24, "Keep the last N hours", minval = 1, maxval = 200, group = grpZ)
+
+grpV     = "Volume profile per candle"
+showVp   = input.bool(false, "Draw a volume profile inside each candle (1m–5m charts)", group = grpV)
+vpTf     = input.timeframe("1S", "Data timeframe (lower than the chart)", group = grpV)
+vpRows   = input.int(8, "Rows per candle", minval = 2, maxval = 30, group = grpV)
+vpWidth  = input.int(90, "Width (% of the gap to the next candle)", minval = 10, maxval = 300, group = grpV)
+vpCol    = input.color(color.new(color.aqua, 55), "Rows", group = grpV)
+vpPocCol = input.color(color.new(color.yellow, 15), "POC (busiest row)", group = grpV)
+keepVp   = input.int(40, "Keep the last N candles", minval = 1, maxval = 200, group = grpV)
 
 // Only useful below the hourly timeframe: on 1h and above every bar is its own hour.
 tfSec    = timeframe.in_seconds()
@@ -76,13 +91,16 @@ else
 // time it appears with the hour's first tick. Levels: 0.5 = the hour's open,
 // 0.618 / 0.382 = open ± 0.118 × previous hour's range,
 // 0.854 / 0.146 = open ± 0.354 × previous hour's range (1:1 targets: one zone beyond),
-// 1.09 / -0.09   = open ± 0.590 × previous hour's range (1:2 targets: two zones beyond).
+// 1.09 / -0.09   = open ± 0.590 × previous hour's range (1:2 targets: two zones beyond),
+// 1.326 / -0.326 = open ± 0.826 × previous hour's range (1:3 targets: three zones beyond).
 var array<box>  zBoxes = array.new<box>()
 var array<line> zMids  = array.new<line>()
 var array<line> zTpUp  = array.new<line>()
 var array<line> zTpDn  = array.new<line>()
 var array<line> z2Up   = array.new<line>()
 var array<line> z2Dn   = array.new<line>()
+var array<line> z3Up   = array.new<line>()
+var array<line> z3Dn   = array.new<line>()
 zoneBar = tfSec == 3600 or newHour
 if showZone and tfSec <= 3600 and zoneBar
     pr = pHigh - pLow
@@ -105,6 +123,9 @@ if showZone and tfSec <= 3600 and zoneBar
             if showTp2
                 z2Up.push(line.new(t0, open + pr * 0.59, t1, open + pr * 0.59, xloc = xloc.bar_time, color = tp2Col, style = line.style_dotted, width = 2))
                 z2Dn.push(line.new(t0, open - pr * 0.59, t1, open - pr * 0.59, xloc = xloc.bar_time, color = tp2Col, style = line.style_dotted, width = 2))
+            if showTp3
+                z3Up.push(line.new(t0, open + pr * 0.826, t1, open + pr * 0.826, xloc = xloc.bar_time, color = tp3Col, style = line.style_dotted, width = 2))
+                z3Dn.push(line.new(t0, open - pr * 0.826, t1, open - pr * 0.826, xloc = xloc.bar_time, color = tp3Col, style = line.style_dotted, width = 2))
             if zBoxes.size() > keepZones
                 box.delete(zBoxes.shift())
                 line.delete(zMids.shift())
@@ -114,6 +135,44 @@ if showZone and tfSec <= 3600 and zoneBar
             if z2Up.size() > keepZones
                 line.delete(z2Up.shift())
                 line.delete(z2Dn.shift())
+            if z3Up.size() > keepZones
+                line.delete(z3Up.shift())
+                line.delete(z3Dn.shift())
+
+// Volume profile per candle. Each lower-timeframe bar's volume goes to the row that holds
+// its close; rows split the candle's high–low range evenly. Bars grow to the right from the
+// candle, longest = busiest row. Boxes are capped so they never push out the Fib zones
+// (TradingView keeps at most 500 boxes).
+vpOn = showVp and tfSec <= 300 and timeframe.in_seconds(vpTf) < tfSec
+[vpC, vpV] = request.security_lower_tf(syminfo.tickerid, vpOn ? vpTf : timeframe.period, [close, volume])
+var array<box> vpBoxes = array.new<box>()
+var array<int> vpCnt   = array.new<int>()
+vpKeep = math.max(1, math.min(keepVp, int(math.floor((480 - keepZones) / vpRows))))
+if vpOn and bar_index > last_bar_index - vpKeep and vpC.size() > 0
+    rngC = high - low
+    rowH = rngC > 0 ? rngC / vpRows : syminfo.mintick
+    vols = array.new<float>(vpRows, 0.0)
+    for [i, c] in vpC
+        r = rngC > 0 ? math.min(vpRows - 1, math.max(0, math.floor((c - low) / rowH))) : 0
+        vols.set(r, vols.get(r) + nz(vpV.get(i)))
+    vMax = vols.max()
+    if vMax > 0
+        poc   = vols.indexof(vMax)
+        span  = tfSec * 1000 * vpWidth / 100
+        n     = 0
+        for r = 0 to vpRows - 1
+            v = vols.get(r)
+            if v > 0
+                w = math.max(1, math.round(v / vMax * span))
+                vpBoxes.push(box.new(time, low + rowH * (r + 1), time + w, low + rowH * r, xloc = xloc.bar_time,
+                     border_width = 0, bgcolor = r == poc ? vpPocCol : vpCol))
+                n += 1
+        vpCnt.push(n)
+        while vpCnt.size() > vpKeep
+            k = vpCnt.shift()
+            if k > 0
+                for j = 1 to k
+                    box.delete(vpBoxes.shift())
 
 // Up to two boxes stacked in the top-right corner: the current hour, then the previous hour.
 // Each box is a title row plus four value rows.
